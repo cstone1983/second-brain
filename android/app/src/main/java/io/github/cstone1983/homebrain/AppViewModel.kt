@@ -23,7 +23,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
-import java.io.IOException
 
 enum class Tab { HOME, BROWSE, SEARCH }
 
@@ -44,8 +43,9 @@ data class Loaded(val data: JSONObject? = null, val offlineSince: Long = 0, val 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
     val auth = AuthManager(app, prefs)
-    val api = Api(prefs, auth)
+    val api = Api({ prefs.serverUrl }) { auth.token() }
     private val outbox = Outbox(File(app.filesDir, "outbox"))
+    private val sender = Sender(api, outbox)
     private val cache = Cache(File(app.filesDir, "cache"))
     private val flushLock = Mutex()
 
@@ -332,49 +332,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (r.sent > 0) refreshHome()
     }
 
-    data class FlushResult(val sent: Int = 0, val left: Int = 0, val offline: Boolean = false, val failed: List<String> = emptyList())
-
-    /** Sends everything waiting. Stops at the first dropped connection; drops items the server refuses. */
+    /** Sends everything waiting (see [Sender]). */
     suspend fun flush(): FlushResult = flushLock.withLock {
-        var sent = 0
-        var offline = false
-        val failed = ArrayList<String>()
-        for (item in outbox.items()) {
-            try {
-                if (item.s("kind") == "note") {
-                    api.post("/entries/capture", JSONObject().put("text", item.s("text")).put("id", item.s("id")).put("source", "app"))
-                } else {
-                    val f = outbox.fileOf(item)
-                    if (!f.exists()) {
-                        outbox.remove(item.s("id"))
-                        continue
-                    }
-                    val fields = mutableMapOf("caption" to item.s("caption"), "source" to "app")
-                    if (item.s("field") in setOf("entry_id", "asset_id", "person_id")) fields[item.s("field")] = item.s("target")
-                    api.upload(f, item.s("mime"), fields)
-                }
-                outbox.remove(item.s("id"))
-                sent++
-            } catch (e: SignInRequired) {
-                signedIn = false
-                offline = true
-                break
-            } catch (e: ApiException) {
-                if (e.code in 400..499 && e.code != 408 && e.code != 429) {
-                    // The server will never take this one (bad input, too big): drop it and say so.
-                    outbox.remove(item.s("id"))
-                    failed.add("Home Brain refused a saved item: " + (e.message ?: "HTTP ${e.code}"))
-                } else {
-                    offline = true
-                    break
-                }
-            } catch (e: IOException) {
-                offline = true
-                break
-            }
-        }
+        val r = sender.flush()
+        if (r.signInNeeded) signedIn = false
         waiting = outbox.size
-        FlushResult(sent, waiting, offline, failed)
+        r
     }
 
     // --- images -----------------------------------------------------------------------------------

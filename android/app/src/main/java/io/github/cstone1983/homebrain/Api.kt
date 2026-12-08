@@ -17,8 +17,9 @@ import java.util.concurrent.TimeUnit
 /** An answer from the API that wasn't a success: [code] is the HTTP status. */
 class ApiException(val code: Int, message: String) : IOException(message)
 
-/** Talks to the Home Brain API with the signed-in user's token. */
-class Api(private val prefs: Prefs, private val auth: AuthManager) {
+/** Talks to the Home Brain API. [baseUrl] is read on every call so a changed setting applies at
+ *  once; [token] gives a fresh access token (or throws [SignInRequired]). */
+class Api(private val baseUrl: () -> String, private val token: suspend () -> String) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -27,7 +28,7 @@ class Api(private val prefs: Prefs, private val auth: AuthManager) {
     private val json = "application/json".toMediaType()
 
     private fun url(path: String, query: Map<String, String> = emptyMap()): okhttp3.HttpUrl {
-        val base = (prefs.serverUrl + path).toHttpUrlOrNull() ?: throw IOException("The server address in Settings isn't a web address")
+        val base = (baseUrl() + path).toHttpUrlOrNull() ?: throw IOException("The server address in Settings isn't a web address")
         val b = base.newBuilder()
         for ((k, v) in query) if (v.isNotEmpty()) b.addQueryParameter(k, v)
         return b.build()
@@ -51,7 +52,7 @@ class Api(private val prefs: Prefs, private val auth: AuthManager) {
     }
 
     suspend fun bytes(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url(path)).header("Authorization", "Bearer " + auth.token()).build()
+        val req = Request.Builder().url(url(path)).header("Authorization", "Bearer " + token()).build()
         http.newCall(req).execute().use { r ->
             if (!r.isSuccessful) throw ApiException(r.code, "HTTP ${r.code}")
             r.body?.bytes() ?: ByteArray(0)
@@ -72,8 +73,7 @@ class Api(private val prefs: Prefs, private val auth: AuthManager) {
     }
 
     private suspend fun call(builder: Request.Builder): JSONObject = withContext(Dispatchers.IO) {
-        val token = auth.token()
-        val req = builder.header("Authorization", "Bearer $token").header("Accept", "application/json").build()
+        val req = builder.header("Authorization", "Bearer " + token()).header("Accept", "application/json").build()
         http.newCall(req).execute().use { r ->
             val text = r.body?.string() ?: ""
             if (r.code == 401) throw SignInRequired("Please sign in again")

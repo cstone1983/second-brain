@@ -1,0 +1,116 @@
+package io.github.cstone1983.homebrain
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+/**
+ * The app's own networking code (Api, Outbox, Sender) against a real Home Brain API. CI starts
+ * the API and passes its address and a signed test token as instrumentation arguments
+ * (server, token); without them these tests are skipped.
+ */
+@RunWith(AndroidJUnit4::class)
+class EndToEndTest {
+    private val args = InstrumentationRegistry.getArguments()
+    private val server = args.getString("server") ?: ""
+    private val token = args.getString("token") ?: ""
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun api() = Api({ server }) { token }
+
+    @Before
+    fun needServer() {
+        assumeTrue("no test server given", server.isNotEmpty() && token.isNotEmpty())
+    }
+
+    @Test
+    fun captureNotePhotoAndReadThemBack() = runBlocking {
+        val api = api()
+        assertTrue(api.get("/home").has("counts"))
+
+        val outbox = Outbox(File(ctx.cacheDir, "e2e-" + System.nanoTime()))
+        val note = outbox.addNote("E2E buy water softener salt")
+        val photo = outbox.newFile(".jpg")
+        val bmp = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        photo.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        outbox.addFile(photo, "image/jpeg", "E2E fridge filter label")
+
+        val r = Sender(api, outbox).flush()
+        assertEquals(2, r.sent)
+        assertEquals(0, r.left)
+        assertTrue(r.failed.isEmpty())
+
+        // The note kept the phone's id, and sending it again doesn't make a second one.
+        val again = api.post("/entries/capture", JSONObject().put("text", "E2E buy water softener salt").put("id", note.s("id")))
+        assertEquals(note.s("id"), again.s("id"))
+        val entry = api.get("/entries/${note.s("id")}").obj("item")
+        assertEquals("unreviewed", entry.s("review_status"))
+        assertEquals("app", entry.s("source"))
+
+        // The photo became a capture with a thumbnail the app can download and show.
+        val hit = api.get("/search", mapOf("q" to "fridge filter label")).list("items").first { it.s("kind") == "entry" }
+        val att = api.get("/entries/${hit.s("id")}").list("attachments").first()
+        assertEquals("image/jpeg", att.s("mime_type"))
+        val thumb = api.bytes("/attachments/${att.s("id")}/thumb")
+        assertNotNull(BitmapFactory.decodeByteArray(thumb, 0, thumb.size))
+        assertNotNull(AppViewModel.decode(api.bytes("/attachments/${att.s("id")}/file"), 256))
+    }
+
+    @Test
+    fun doneEditUndoAndBrowse() = runBlocking {
+        val api = api()
+        val task = api.post("/entries", JSONObject().put("title", "E2E furnace filter").put("type", "maintenance")
+            .put("area", "house").put("next_due", "2026-01-01").put("recurrence", "6 months"))
+        val done = api.post("/entries/${task.s("id")}/done")
+        assertTrue(done.s("next_due").isNotEmpty())
+
+        api.patch("/entries/${task.s("id")}", JSONObject().put("title", "E2E furnace filter renamed"))
+        val latest = api.get("/entries/${task.s("id")}").list("history").first()
+        api.post("/history/${latest.s("id")}/revert")
+        assertEquals("E2E furnace filter", api.get("/entries/${task.s("id")}").obj("item").s("title"))
+
+        val spaces = api.get("/spaces")
+        assertTrue(spaces.list("areas").any { it.s("area") == "house" })
+        assertTrue(api.get("/entries", mapOf("area" to "house")).list("items").any { it.s("id") == task.s("id") })
+
+        api.post("/entries/${task.s("id")}/delete")
+        try {
+            api.get("/entries/${task.s("id")}")
+            fail("a deleted entry should not open")
+        } catch (e: ApiException) {
+            assertEquals(404, e.code)
+        }
+    }
+
+    @Test
+    fun badTokenAsksForSignIn() = runBlocking {
+        try {
+            Api({ server }) { "not-a-token" }.get("/home")
+            fail("expected SignInRequired")
+        } catch (e: SignInRequired) {
+            // the app sends the user back to the sign-in screen
+        }
+    }
+
+    @Test
+    fun noConnectionKeepsCapturesQueued() = runBlocking {
+        val outbox = Outbox(File(ctx.cacheDir, "e2e-off-" + System.nanoTime()))
+        outbox.addNote("kept for later")
+        val r = Sender(Api({ "http://10.0.2.2:9" }) { token }, outbox).flush()
+        assertTrue(r.offline)
+        assertEquals(1, r.left)
+    }
+}
