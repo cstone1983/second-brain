@@ -117,7 +117,19 @@ dated the day it was done, linked `occurrence of`), then moves the original's `n
 4. n8n reminders, recurrence, the November custody reminder, weekly digest.
 5. Timeline and Spaces polish, semantic search.
 
+## Finding the server on the network (planned, after the Authentik and tunnel steps)
+So the app can set itself up at home, and works the same for anyone who installs it:
+- **Server announces itself** over mDNS / DNS-SD (`_homebrain._tcp`). The TXT record carries the
+  public (tunnel) address, the OIDC issuer and the app's client id. None of these are secret; no
+  token or password is ever broadcast. Values come from the server's settings, never hard-coded.
+- **App setup screen** gets "Find on my network", which fills in the server address, issuer and
+  client id from the first server found (a list if several answer). Sign-in still goes through
+  Authentik as before.
+- **Fallbacks:** a QR code with the same three values on the server's setup page, and typing them in.
+- **Network:** phones and servers on different VLANs need the router's mDNS relay turned on, and the
+  VM's firewall must accept UDP 5353 from both. The app still talks to the API over https (the
+  tunnel address), so no extra API port is needed for this.
+
 ## Still open
 - Files on the VM disk (default here, `/srv/homebrain/files`) or on Fileshare.
 - Photo reading model: optional. No local model is running yet (the n8n VM was too slow; the desktop GPU is only planned). Until one is set, photos stay unreviewed and pending, /health shows photo_reading off, and the nightly review describes them. PDF text works without a model.
-- VM size.
