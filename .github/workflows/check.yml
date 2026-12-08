@@ -1,0 +1,143 @@
+name: check
+
+# Builds and tests everything on each push. The android job repeats app-builder's own steps
+# (cstone1983/app-builder, .github/workflows/android.yml) so a change that would fail in Stone
+# Apps fails here first. It never signs with the real key: the signing self-test uses a
+# throwaway key made for the run, like app-builder's.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    services:
+      db:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: hb_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      HOMEBRAIN_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hb_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+          pip install -r server/api/requirements.txt pytest httpx
+      - name: Tests
+        run: python -m pytest -q server/tests
+
+  server-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the API image and check it starts
+        working-directory: server
+        run: |
+          docker build -f api/Dockerfile -t homebrain-api:check .
+          docker network create hb
+          docker run -d --name hbdb --network hb -e POSTGRES_PASSWORD=pw -e POSTGRES_DB=homebrain pgvector/pgvector:pg16
+          for i in $(seq 1 30); do docker exec hbdb pg_isready -U postgres && break; sleep 2; done
+          docker run -d --name hbapi --network hb -p 8080:8080 \
+            -e HOMEBRAIN_DATABASE_URL=postgresql://postgres:pw@hbdb:5432/homebrain \
+            -e HOMEBRAIN_OIDC_ISSUERS=https://auth.example.test/application/o/homebrain/ \
+            -e HOMEBRAIN_OIDC_AUDIENCES=hb-app -e HOMEBRAIN_ACTORS=chris=chris \
+            --tmpfs /srv/homebrain/files:uid=10001 homebrain-api:check
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8080/health && break; sleep 2; done
+          echo
+          curl -fsS http://127.0.0.1:8080/health | jq -e '.ok == true and .database != "N/A"'
+          code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/home)
+          [ "$code" = 401 ] || { echo "/home without a token answered $code, expected 401"; docker logs hbapi; exit 1; }
+      - if: failure()
+        run: docker logs hbapi || true
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      APP_PKG: io.github.cstone1983.homebrain
+      CSA_RUN: ${{ github.run_number }}
+      CSA_VERSION_CODE_BASE: 1000
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          persist-credentials: false
+      - name: Check out app-builder (its build scripts)
+        uses: actions/checkout@v4
+        with:
+          repository: cstone1983/app-builder
+          path: builder
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Version
+        id: ver
+        run: echo "code=$((CSA_VERSION_CODE_BASE + CSA_RUN))" >> "$GITHUB_OUTPUT"
+      - name: Unit tests
+        working-directory: src/android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-configuration-cache :app:testReleaseUnitTest
+      - name: Build (Gradle, unsigned, exactly as app-builder does)
+        working-directory: src/android
+        env:
+          CSA_VERSION_CODE: ${{ steps.ver.outputs.code }}
+        run: |
+          ./gradlew --no-daemon --no-configuration-cache \
+            --init-script "$GITHUB_WORKSPACE/builder/ci/unsigned.gradle" :app:assembleRelease
+      - name: Collect and check the APK (app-builder's checks)
+        env:
+          APK_DIR: src/android/app/build/outputs/apk/release
+          VC: ${{ steps.ver.outputs.code }}
+        run: |
+          mapfile -t apks < <(find "$APK_DIR" -maxdepth 1 -name '*.apk' | sort)
+          [ "${#apks[@]}" = 1 ] || { echo "expected one APK in $APK_DIR, found: ${apks[*]:-none}"; exit 1; }
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          badge=$("$bt/aapt2" dump badging "${apks[0]}" | head -1)
+          echo "$badge"
+          pkg=$(sed -nE "s/.*package: name='([^']+)'.*/\1/p" <<<"$badge")
+          code=$(sed -nE "s/.*versionCode='([^']+)'.*/\1/p" <<<"$badge")
+          name=$(sed -nE "s/.*versionName='([^']+)'.*/\1/p" <<<"$badge")
+          [ "$pkg" = "$APP_PKG" ] || { echo "package is $pkg, expected $APP_PKG"; exit 1; }
+          [ "$code" = "$VC" ] || { echo "versionCode is $code, expected $VC"; exit 1; }
+          [[ "$name" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "versionName '$name' is not plain dotted numbers"; exit 1; }
+          "$bt/aapt2" dump badging "${apks[0]}" | grep -E "sdkVersion|targetSdkVersion|uses-permission|launchable"
+          mkdir -p out && cp "${apks[0]}" out/app.apk
+          echo "### homebrain $name (versionCode $code)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Self-test signing with a throwaway key (app-builder's sign.sh)
+        run: |
+          export KS_FILE="$RUNNER_TEMP/throwaway.jks" KS_PASS="$(openssl rand -hex 16)" KEY_ALIAS=test
+          export KEY_PASS="$KS_PASS" SIGN_SELFTEST=1
+          keytool -genkeypair -keystore "$KS_FILE" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+            -alias test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=throwaway" >/dev/null 2>&1
+          bash builder/ci/sign.sh out/app.apk "$RUNNER_TEMP/selftest.apk"
+          rm -f "$KS_FILE" "$RUNNER_TEMP/selftest.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: homebrain-unsigned-apk
+          path: out/app.apk
+          retention-days: 7

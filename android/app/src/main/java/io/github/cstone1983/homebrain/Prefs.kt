@@ -1,0 +1,41 @@
+package io.github.cstone1983.homebrain
+
+import android.content.Context
+
+/** Plain settings. The sign-in state is kept separately, encrypted (see [SecureStore]). */
+class Prefs(context: Context) {
+    private val p = context.getSharedPreferences("homebrain", Context.MODE_PRIVATE)
+
+    var serverUrl: String
+        get() = p.getString("server_url", "") ?: ""
+        set(v) = p.edit().putString("server_url", cleanUrl(v)).apply()
+
+    var issuer: String
+        get() = p.getString("issuer", "") ?: ""
+        set(v) = p.edit().putString("issuer", v.trim()).apply()
+
+    var clientId: String
+        get() = p.getString("client_id", "") ?: ""
+        set(v) = p.edit().putString("client_id", v.trim()).apply()
+
+    /** Home layout: today, timeline or spaces. */
+    var layout: String
+        get() = p.getString("layout", LAYOUT_TODAY) ?: LAYOUT_TODAY
+        set(v) = p.edit().putString("layout", if (v in LAYOUTS) v else LAYOUT_TODAY).apply()
+
+    var authBlob: String?
+        get() = p.getString("auth", null)
+        set(v) = p.edit().apply { if (v == null) remove("auth") else putString("auth", v) }.apply()
+
+    val configured: Boolean
+        get() = serverUrl.startsWith("https://") && issuer.startsWith("https://") && clientId.isNotBlank()
+
+    companion object {
+        const val LAYOUT_TODAY = "today"
+        const val LAYOUT_TIMELINE = "timeline"
+        const val LAYOUT_SPACES = "spaces"
+        val LAYOUTS = listOf(LAYOUT_TODAY, LAYOUT_TIMELINE, LAYOUT_SPACES)
+
+        fun cleanUrl(v: String): String = v.trim().trimEnd('/')
+    }
+}
