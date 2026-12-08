@@ -494,3 +494,57 @@ def sync(cur, since, limit=1000):
 
 def dumps(obj):
     return json.dumps(obj, default=str)
+
+
+# --- attachments -------------------------------------------------------------------------------
+
+def add_attachment(cur, data, filename, meta, actor, source):
+    """Stores one file. Duplicate bytes (same sha256 as a live attachment) are not stored twice:
+    the existing attachment is returned with duplicate=True. With no entry/asset/person given, a
+    capture entry is made for it (titled from the caption or file name) so it shows as
+    unreviewed until sorted."""
+    from . import files
+    out = {"attachment": None, "duplicate": False, "entry": None}
+    meta = dict(meta or {})
+    caption = str(meta.pop("caption", "") or "").strip()
+    clean = fields.clean("attachments", meta, partial=True)
+    for k, t in (("entry_id", "entries"), ("asset_id", "assets"), ("person_id", "people")):
+        if clean.get(k):
+            get(cur, t, clean[k])  # 404 if it isn't there
+    digest = files.checksum(data)
+    cur.execute("SELECT * FROM attachments WHERE checksum = %s AND deleted_at IS NULL", (digest,))
+    existing = _row(cur.fetchone())
+    if existing:
+        out["attachment"] = existing
+        out["duplicate"] = True
+        return out
+    mime = files.sniff(data, filename)
+    rel = files.write_file(data, mime)
+    if not any(clean.get(k) for k in ("entry_id", "asset_id", "person_id")):
+        title = caption.split("\n", 1)[0][:200] if caption else ("Photo" if mime.startswith("image/") else files.safe_name(filename))
+        review = "reviewed" if actor in ("claude", "claude-review") else "unreviewed"
+        entry = create(cur, "entries", {"title": title, "body": caption if "\n" in caption or len(caption) > 200 else "",
+                                        "type": "capture", "source": source, "review_status": review}, actor)
+        clean["entry_id"] = entry["id"]
+        out["entry"] = entry
+    taken = clean.pop("taken_at", None) or (files.photo_taken_at(data) if mime.startswith("image/") else None)
+    values = {
+        "file_path": rel, "original_name": files.safe_name(filename), "checksum": digest, "mime_type": mime,
+        "size_bytes": len(data), "taken_at": taken, "source": source,
+        "review_status": clean.pop("review_status", None) or ("reviewed" if actor in ("claude", "claude-review") else "unreviewed"),
+        "description": clean.pop("description", None) or (caption if caption else ""),
+        "extraction_status": "pending" if (mime.startswith("image/") or mime == "application/pdf") else "skipped",
+        "field_sources": Jsonb({k: actor for k in clean}),
+    }
+    values.update({k: v for k, v in clean.items() if k not in values})
+    cols = list(values)
+    q = sql.SQL("INSERT INTO attachments ({}) VALUES ({}) RETURNING *").format(
+        sql.SQL(", ").join(sql.Identifier(c) for c in cols), sql.SQL(", ").join(sql.Placeholder() for _ in cols))
+    cur.execute(q, [values[c] for c in cols])
+    att = _row(cur.fetchone())
+    thumb = files.make_thumbnail(rel, mime)
+    if thumb:
+        cur.execute("UPDATE attachments SET thumbnail_path = %s WHERE id = %s RETURNING *", (thumb, att["id"]))
+        att = _row(cur.fetchone())
+    out["attachment"] = att
+    return out

@@ -6,6 +6,7 @@ traceback, per Chris's rule, so problems are visible without digging through log
 """
 import datetime as dt
 import logging
+import os
 import traceback
 import zoneinfo
 from contextlib import asynccontextmanager
@@ -215,6 +216,86 @@ def notify(data: dict = Body(...), p: Principal = Depends(need("notify"))):
             return ok({"sent": True, "status": r.status})
     except Exception as e:
         raise HTTPException(502, "notify webhook failed: %s" % type(e).__name__)
+
+
+# --- attachments -------------------------------------------------------------------------------
+
+def _source_for(p, given=""):
+    given = (given or "").strip().lower()
+    if given in ("chat", "app", "telegram", "n8n", "folder", "import"):
+        return given
+    return {"chris": "app", "n8n": "n8n"}.get(p.actor, "chat")
+
+
+def _check_size(n):
+    if n > settings.max_upload_mb * 1024 * 1024:
+        raise HTTPException(413, "file is larger than %d MB" % settings.max_upload_mb)
+    if n == 0:
+        raise Invalid("the file is empty")
+
+
+@app.post("/attachments/upload")
+async def upload(request: Request, p: Principal = Depends(need("attach"))):
+    """multipart/form-data: file, plus optional entry_id, asset_id, person_id, description,
+    caption, taken_at, source. A caption with no target makes a capture entry for it."""
+    form = await request.form()
+    f = form.get("file")
+    if f is None or not hasattr(f, "read"):
+        raise Invalid("a file field is required")
+    data = await f.read()
+    _check_size(len(data))
+    meta = {k: form.get(k) for k in ("entry_id", "asset_id", "person_id", "description", "caption", "taken_at")
+            if form.get(k) not in (None, "")}
+    source = _source_for(p, form.get("source") or "")
+
+    def work():
+        with db.tx(p.actor) as cur:
+            return store.add_attachment(cur, data, getattr(f, "filename", "") or "", meta, p.actor, source)
+    from starlette.concurrency import run_in_threadpool
+    return ok(await run_in_threadpool(work))
+
+
+@app.post("/attachments/upload-json")
+def upload_json(data: dict = Body(...), p: Principal = Depends(need("attach"))):
+    """The CLI's way in: {data_base64, filename, entry_id?, asset_id?, person_id?, description?,
+    caption?, taken_at?, source?}."""
+    import base64
+    d = dict(data or {})
+    raw = d.pop("data_base64", None) or ""
+    try:
+        blob = base64.b64decode(raw, validate=True)
+    except Exception:
+        raise Invalid("data_base64 is not valid base64")
+    _check_size(len(blob))
+    filename = str(d.pop("filename", "") or "")
+    source = _source_for(p, d.pop("source", ""))
+    with db.tx(p.actor) as cur:
+        return ok(store.add_attachment(cur, blob, filename, d, p.actor, source))
+
+
+def _file_response(row_id, which):
+    from fastapi.responses import FileResponse
+    from . import files
+    with db.read() as cur:
+        a = store.get(cur, "attachments", row_id)
+    rel = a.get("thumbnail_path") if which == "thumb" else a.get("file_path")
+    path = files.full_path(rel or "")
+    if not path or not os.path.exists(path):
+        raise HTTPException(404, "no %s for this attachment" % ("thumbnail" if which == "thumb" else "file"))
+    mime = "image/jpeg" if which == "thumb" else (a.get("mime_type") or "application/octet-stream")
+    name = a.get("original_name") or "file"
+    return FileResponse(path, media_type=mime, filename=None if which == "thumb" else name,
+                        headers={"cache-control": "private, max-age=86400"})
+
+
+@app.get("/attachments/{row_id}/file")
+def attachment_file(row_id: str, p: Principal = Depends(need("read"))):
+    return _file_response(row_id, "file")
+
+
+@app.get("/attachments/{row_id}/thumb")
+def attachment_thumb(row_id: str, p: Principal = Depends(need("read"))):
+    return _file_response(row_id, "thumb")
 
 
 # --- entries -----------------------------------------------------------------------------------
