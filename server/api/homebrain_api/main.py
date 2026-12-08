@@ -8,6 +8,7 @@ import datetime as dt
 import logging
 import os
 import traceback
+import uuid
 import zoneinfo
 from contextlib import asynccontextmanager
 
@@ -150,6 +151,14 @@ def home(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read"
         except Exception:
             log.exception("home: %s failed", key)
             out["errors"].append({"part": key, "traceback": traceback.format_exc()})
+    return ok(out)
+
+
+@app.get("/spaces")
+def spaces(p: Principal = Depends(need("read"))):
+    out = {"areas": [], "properties": [], "people": [], "assets": []}
+    with db.read() as cur:
+        out.update(store.spaces(cur))
     return ok(out)
 
 
@@ -355,10 +364,24 @@ def capture(data: dict = Body(...), p: Principal = Depends(need("capture"))):
         raise Invalid("text is required")
     title, _, rest = text.partition("\n")
     source = (data or {}).get("source") or _defaults_for("entries", p)["source"]
+    # The phone makes the id itself so a capture queued offline and sent twice lands once.
+    client_id = str((data or {}).get("id") or "").strip()
+    defaults = {}
+    if client_id:
+        try:
+            client_id = str(uuid.UUID(client_id))
+        except ValueError:
+            raise Invalid("id must be a UUID")
+        defaults["id"] = client_id
     with db.tx(p.actor) as cur:
+        if client_id:
+            cur.execute("SELECT * FROM entries WHERE id = %s", (client_id,))
+            existing = cur.fetchone()
+            if existing:
+                return ok(store._row(existing))
         return ok(store.create(cur, "entries", {"title": title[:200], "body": text if (rest or len(title) > 200) else "",
                                                 "type": "capture", "source": source,
-                                                "review_status": "unreviewed"}, p.actor))
+                                                "review_status": "unreviewed"}, p.actor, defaults=defaults))
 
 
 @app.get("/{kind}/{row_id}")

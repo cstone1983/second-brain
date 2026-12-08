@@ -203,3 +203,24 @@ def test_second_issuer_accepted(client):
     t = token("hb-n8n", aud="hb-machines", iss="https://auth.example.test/application/o/homebrain-machines/")
     r = client.get("/me", headers={"authorization": "Bearer " + t})
     assert r.status_code == 200 and r.json()["actor"] == "n8n"
+
+
+def test_spaces_and_offline_capture_id(chris, n8n):
+    import uuid
+    def house():
+        return next((a for a in chris.get("/spaces").json()["areas"] if a["area"] == "house"),
+                    {"area": "house", "entries": 0, "open": 0})
+    before = house()
+    chris.post("/entries", {"title": "Septic pump", "type": "maintenance", "area": "house", "property": "spaces-test"})
+    chris.post("/people", {"name": "Plumber Pat"})
+    s = chris.get("/spaces").json()
+    assert house() == {"area": "house", "entries": before["entries"] + 1, "open": before["open"] + 1}
+    assert {"property": "spaces-test", "entries": 1} in s["properties"]
+    assert "Plumber Pat" in [x["name"] for x in s["people"]]
+    cid = str(uuid.uuid4())
+    a = chris.post("/entries/capture", {"text": "buy salt", "id": cid, "source": "app"})
+    b = chris.post("/entries/capture", {"text": "buy salt", "id": cid, "source": "app"})
+    assert a.status_code == 200 and a.json()["id"] == cid and b.json()["id"] == cid
+    assert "id" not in a.json()["field_sources"]
+    assert [e["id"] for e in chris.get("/entries", params={"type": "capture", "limit": 500}).json()["items"]].count(cid) == 1
+    assert chris.post("/entries/capture", {"text": "x", "id": "nope"}).status_code == 400

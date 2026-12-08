@@ -55,7 +55,7 @@ def create(cur, table, data, actor, defaults=None):
         raise Invalid("an entry needs a title or a body")
     if values.get("date_from") and values.get("date_to") and values["date_from"] > values["date_to"]:
         raise Invalid("date_from is after date_to")
-    values["field_sources"] = Jsonb({k: actor for k in values if k not in fields.REVIEW_FIELDS})
+    values["field_sources"] = Jsonb({k: actor for k in values if k not in fields.REVIEW_FIELDS and k != "id"})
     cols = list(values)
     q = sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING *").format(
         _ident(table),
@@ -214,6 +214,24 @@ def counts(cur):
     r = cur.fetchone() or {}
     for k in out:
         out[k] = int(r.get(k) or 0)
+    return out
+
+
+def spaces(cur):
+    """What the Browse tab lists: each area and property with how many live entries it has and how
+    many of those are open, plus people and assets by name."""
+    out = {"areas": [], "properties": [], "people": [], "assets": []}
+    cur.execute("""SELECT area, count(*) AS entries, count(*) FILTER (WHERE status = 'open') AS open
+                     FROM entries WHERE deleted_at IS NULL AND area IS NOT NULL
+                    GROUP BY area ORDER BY area""")
+    out["areas"] = [{"area": r.get("area"), "entries": int(r.get("entries") or 0), "open": int(r.get("open") or 0)}
+                    for r in cur.fetchall()]
+    cur.execute("""SELECT property, count(*) AS entries FROM entries
+                    WHERE deleted_at IS NULL AND coalesce(property, '') <> ''
+                    GROUP BY property ORDER BY property""")
+    out["properties"] = [{"property": r.get("property"), "entries": int(r.get("entries") or 0)} for r in cur.fetchall()]
+    out["people"] = list_simple(cur, "people", limit=500)
+    out["assets"] = list_simple(cur, "assets", limit=500)
     return out
 
 
