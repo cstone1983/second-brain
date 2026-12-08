@@ -16,18 +16,31 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) takeShare(intent)
+        if (savedInstanceState == null) {
+            takeShare(intent)
+            takeSetupLink(intent)
+        }
         setContent { HomeBrainApp(vm) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         takeShare(intent)
+        takeSetupLink(intent)
     }
 
     override fun onResume() {
         super.onResume()
         vm.onResume()
+    }
+
+    /** homebrain://setup?server=<address>, from the QR code on the server's /setup page. The app
+     *  reads the rest from the server and asks before using it. */
+    private fun takeSetupLink(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (intent.action != Intent.ACTION_VIEW || data.scheme != "homebrain" || data.host != "setup") return
+        val server = data.getQueryParameter("server") ?: return
+        vm.openSetupLink(server)
     }
 
     /** A note or file shared from another app opens the capture box with it filled in. */

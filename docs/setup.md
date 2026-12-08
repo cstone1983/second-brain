@@ -68,7 +68,20 @@ Keep a copy of the passphrase off the VM. Then test one restore into a scratch d
 ## 7. Cloudflare tunnel
 Add a public hostname on the existing tunnel pointing at `http://<VM address>:8080`. No Cloudflare
 Access policy in front of the API (the app and n8n can't do a browser login); the API checks
-Authentik tokens itself.
+Authentik tokens itself. Clients must send their own User-Agent: Cloudflare's browser check refuses
+Python's default one (error 1010). The CLI and the app do.
+
+## 7a. Let phones find it
+Set `HOMEBRAIN_PUBLIC_URL` in `.env` to the tunnel address, then `docker compose up -d`. The
+`announce` service then tells phones on the local network where Home Brain is (mDNS service
+`_homebrain._tcp`), and the app's **Find on my network** sets itself up from it. For that:
+- allow UDP 5353 in on the VM's firewall;
+- if the phones are on another VLAN than the VM, turn on the router's mDNS relay between them
+  (UniFi: Settings > Networks > Multicast DNS, for both networks).
+
+Without the network (away from home, or a router that won't relay), open
+`https://<public address>/setup` on a computer and scan its QR code with the phone, or type the
+public address into the app. The app reads the rest from `/discovery`.
 
 ## 8. Seed data
 Put the private seed file on the VM (not in this repo) and load it:

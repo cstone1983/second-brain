@@ -14,9 +14,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import __version__, db, store
+from . import __version__, db, discovery, store
 from .auth import Principal, need, principal
 from .config import settings
 from .fields import Invalid, LINK_TYPES, TABLE_OF
@@ -119,6 +119,25 @@ def health():
         out["problems"].append("database unreachable: %s" % type(e).__name__)
     out["ok"] = not out["problems"]
     return JSONResponse(status_code=200 if out["ok"] else 503, content=out)
+
+
+# --- set-up (no sign-in: everything here is public) ----------------------------------------
+
+@app.get("/discovery")
+def discovery_info():
+    """What the app needs to set itself up. The app reads it after finding the server on the
+    network, from a setup link, or from an address typed in."""
+    out = discovery.info()
+    out["problems"] = discovery.problems()
+    out["ok"] = not out["problems"]
+    return JSONResponse(status_code=200 if out["ok"] else 503, content=out,
+                        headers={"cache-control": "no-store"})
+
+
+@app.get("/setup", response_class=HTMLResponse)
+def setup_page():
+    """A page with a QR code that opens the app and sets it up."""
+    return HTMLResponse(discovery.setup_page(), headers={"cache-control": "no-store"})
 
 
 @app.get("/me")

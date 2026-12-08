@@ -38,6 +38,7 @@ private fun homeTitle(layout: String) = when (layout) {
 private fun Root(vm: AppViewModel) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.messages.collect { snackbar.showSnackbar(it) } }
+    SetupOfferDialog(vm)
     var capturing by rememberSaveable { mutableStateOf(false) }
 
     val top = vm.stack.lastOrNull()
@@ -50,6 +51,7 @@ private fun Root(vm: AppViewModel) {
         is Screen.Filtered -> top.title
         is Screen.Photo -> top.title
         Screen.Settings -> "Settings"
+        Screen.Setup -> "Find Home Brain"
         null -> when {
             !vm.configured -> "Set up Home Brain"
             !vm.signedIn -> ""
@@ -96,7 +98,8 @@ private fun Root(vm: AppViewModel) {
         Box(Modifier.padding(padding).fillMaxSize()) {
             when {
                 top is Screen.Settings -> SettingsScreen(vm)
-                !vm.configured -> SettingsScreen(vm)
+                top is Screen.Setup -> SetupScreen(vm)
+                !vm.configured -> SetupScreen(vm)
                 !vm.signedIn -> SignInScreen(vm)
                 top is Screen.Item -> ItemScreen(vm, top)
                 top is Screen.Filtered -> FilteredScreen(vm, top)

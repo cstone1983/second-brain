@@ -3,6 +3,9 @@
 # - db: Postgres 16 with pgvector, on an internal network, no published ports.
 # - api: the only thing reachable from outside the VM, on HB_API_BIND:8080. Keep the VM firewall
 #   (Proxmox) limiting who can reach that port: Docker's published ports skip ufw.
+# - announce: tells phones on the local network where Home Brain is (mDNS, _homebrain._tcp), so
+#   the app sets itself up. Host network, because multicast doesn't cross Docker's bridge. It
+#   announces only once HOMEBRAIN_PUBLIC_URL is set. Allow UDP 5353 in on the VM's firewall.
 # - cloudflared (optional, profile "tunnel"): only if the tunnel should run on this VM rather than
 #   on the existing tunnel host.
 name: homebrain
@@ -44,6 +47,17 @@ services:
     ports:
       - "${HB_API_BIND:-127.0.0.1}:8080:8080"
     networks: [internal, edge]
+    logging: *logs
+
+  announce:
+    image: homebrain-api:local
+    restart: unless-stopped
+    depends_on: [api]
+    env_file: .env
+    network_mode: host
+    command: ["python", "-m", "homebrain_api.announce"]
+    healthcheck:
+      disable: true
     logging: *logs
 
   cloudflared:

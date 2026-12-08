@@ -20,6 +20,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Set-up link from the QR code on the server's /setup page -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="homebrain" android:host="setup" />
+            </intent-filter>
             <!-- Share a note or a photo from any app into Home Brain -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

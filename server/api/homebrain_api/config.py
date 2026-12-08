@@ -49,6 +49,14 @@ class Settings:
         self.migrations_dir = _env("HOMEBRAIN_MIGRATIONS_DIR",
                                    os.path.join(os.path.dirname(__file__), "..", "..", "db", "migrations"))
         self.timezone = _env("HOMEBRAIN_TZ", "America/New_York")
+        # What a phone needs to set itself up, given out by /discovery and announced on the local
+        # network (mDNS, _homebrain._tcp). The public address is the tunnel's, so the phone uses
+        # the same address at home and away. The app's issuer and client id default to the first
+        # issuer and audience above.
+        self.name = _env("HOMEBRAIN_NAME", "") or "Home Brain"
+        self.public_url = _env("HOMEBRAIN_PUBLIC_URL", "").rstrip("/")
+        self.app_issuer = _env("HOMEBRAIN_APP_ISSUER", "") or self.oidc_issuer
+        self.app_client_id = _env("HOMEBRAIN_APP_CLIENT_ID", "") or (self.oidc_audiences[0] if self.oidc_audiences else "")
 
     def problems(self):
         out = []

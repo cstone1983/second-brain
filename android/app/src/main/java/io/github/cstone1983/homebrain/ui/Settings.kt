@@ -37,7 +37,10 @@ fun SettingsScreen(vm: AppViewModel) {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 48.dp)) {
         SectionHeader("Server")
-        Note("Home Brain's address through the tunnel, and the Authentik application it signs in with. Both must start with https://.")
+        OutlinedButton(onClick = { vm.open(io.github.cstone1983.homebrain.Screen.Setup) }, modifier = Modifier.padding(horizontal = 16.dp)) {
+            Text("Find a server")
+        }
+        Note("Or enter Home Brain's address and the sign-in it uses yourself. Both must start with https://.")
         OutlinedTextField(server, { server = it }, label = { Text("Home Brain address") }, singleLine = true, keyboardOptions = url,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
         OutlinedTextField(issuer, { issuer = it }, label = { Text("Sign-in issuer (Authentik provider's OpenID issuer)") }, singleLine = true,

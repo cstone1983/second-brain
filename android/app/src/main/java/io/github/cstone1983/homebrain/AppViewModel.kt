@@ -32,6 +32,7 @@ sealed class Screen {
     data class Filtered(val title: String, val query: Map<String, String>) : Screen()
     data class Photo(val attachmentId: String, val title: String) : Screen()
     data object Settings : Screen()
+    data object Setup : Screen()
 }
 
 /** What a share from another app put in front of the capture box. */
@@ -113,6 +114,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         prefs.clientId = clientId
         configured = prefs.configured
         if (changedServer && auth.signedIn) signOut()
+    }
+
+    // --- finding a server ---------------------------------------------------------------------------
+
+    private val finder = NetworkFinder(app)
+    var finding by mutableStateOf(false)
+        private set
+    var findNote by mutableStateOf("")
+        private set
+    var foundServers by mutableStateOf<List<FoundServer>>(emptyList())
+        private set
+    /** A server offered by a set-up link or QR code, waiting for the user's yes. */
+    var offer by mutableStateOf<FoundServer?>(null)
+    private var searchedOnce = false
+
+    /** Looks for Home Brain servers announcing themselves on this network, then checks each with
+     *  its own /discovery. [auto] runs only once, when the set-up screen first opens. */
+    fun findOnNetwork(auto: Boolean = false) {
+        if (finding || (auto && searchedOnce)) return
+        searchedOnce = true
+        finding = true
+        findNote = ""
+        viewModelScope.launch {
+            try {
+                val servers = mutableListOf<FoundServer>()
+                val errors = mutableListOf<String>()
+                for (url in finder.find()) {
+                    try {
+                        servers.add(SetupInfo.fetch(url))
+                    } catch (e: Exception) {
+                        errors.add(e.message ?: "A server answered but couldn't be checked")
+                    }
+                }
+                foundServers = servers.distinctBy { it.serverUrl }
+                findNote = when {
+                    servers.isNotEmpty() -> ""
+                    errors.isNotEmpty() -> errors.first()
+                    else -> "No Home Brain server answered on this network. Check the phone is on your home Wi-Fi, or use its address or QR code below."
+                }
+            } catch (e: Exception) {
+                findNote = e.message ?: "Couldn't search the network"
+            } finally {
+                finding = false
+            }
+        }
+    }
+
+    /** Looks a server up by the address the user typed. */
+    fun lookUp(address: String) {
+        if (finding) return
+        finding = true
+        findNote = ""
+        viewModelScope.launch {
+            try {
+                foundServers = listOf(SetupInfo.fetch(address))
+            } catch (e: Exception) {
+                findNote = e.message ?: "Couldn't look that address up"
+            } finally {
+                finding = false
+            }
+        }
+    }
+
+    /** homebrain://setup?server=... from a QR code or link: read that server's details and ask. */
+    fun openSetupLink(server: String) = viewModelScope.launch {
+        try {
+            offer = SetupInfo.fetch(server)
+        } catch (e: Exception) {
+            say(e.message ?: "Couldn't read that set-up link")
+        }
+    }
+
+    fun useServer(f: FoundServer) {
+        saveSettings(f.serverUrl, f.issuer, f.clientId)
+        offer = null
+        foundServers = emptyList()
+        findNote = ""
+        if (stack.lastOrNull() == Screen.Setup) back()
+        say("Set up with ${f.host}")
     }
 
     fun chooseLayout(v: String) {
