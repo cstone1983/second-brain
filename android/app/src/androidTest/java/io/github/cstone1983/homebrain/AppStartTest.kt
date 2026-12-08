@@ -18,8 +18,9 @@ class AppStartTest {
     @Test
     fun firstStartShowsSetup() {
         rule.onNodeWithText("Set up Home Brain").assertExists()
+        rule.onNodeWithText("On your network").assertExists()
         rule.onNodeWithText("Home Brain address").assertExists()
-        rule.onNodeWithText("Today: what's due and what needs you").assertExists()
+        rule.onNodeWithText("Enter the server and sign-in details yourself").assertExists()
     }
 
     @Test
