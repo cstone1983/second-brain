@@ -189,7 +189,8 @@ def api(cfg, method, path, payload=None, query=None, retry=True):
             url += "?" + urllib.parse.urlencode(q)
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method, headers={
-        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json", "accept": "application/json"})
+        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json", "accept": "application/json",
+        "user-agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read().decode() or "{}")
@@ -330,7 +331,8 @@ def api_soft(cfg, method, path, payload):
     """Like api() but raises instead of exiting, so one bad import row doesn't stop the rest."""
     url = cfg["HOMEBRAIN_API_URL"].rstrip("/") + path
     req = urllib.request.Request(url, data=json.dumps(payload).encode(), method=method, headers={
-        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json"})
+        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json",
+        "user-agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read().decode() or "{}")
