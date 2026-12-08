@@ -51,7 +51,9 @@ class _Keys:
         with self._lock:
             client = self._clients.get(url)
             if client is None:
-                client = jwt.PyJWKClient(url, cache_keys=True, lifespan=3600, timeout=10)
+                # Authentik sits behind Cloudflare, which refuses the default Python-urllib user agent.
+                client = jwt.PyJWKClient(url, cache_keys=True, lifespan=3600, timeout=10,
+                                         headers={"User-Agent": "homebrain-api/1"})
                 self._clients[url] = client
         return client.get_signing_key_from_jwt(token).key
 
