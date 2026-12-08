@@ -16,7 +16,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import __version__, db, discovery, store
+from . import __version__, db, discovery, messages, store
 from .auth import Principal, need, principal
 from .config import settings
 from .fields import Invalid, LINK_TYPES, TABLE_OF
@@ -187,6 +187,42 @@ def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read")
         return ok(store.due(cur, today(), days))
 
 
+# --- reminders (n8n fetches these and sends the text on Telegram) -------------------------------
+
+@app.get("/reminders/daily")
+def reminders_daily(p: Principal = Depends(need("read"))):
+    """The morning reminder: overdue, items whose lead time has started, events today and
+    tomorrow. {"send": false} when there's nothing to say."""
+    t = today()
+    out = {"send": False, "text": "", "counts": {}, "errors": []}
+    try:
+        with db.read() as cur:
+            d = store.due(cur, t, 1)
+        out.update(messages.daily(d, t))
+    except Exception:
+        log.exception("daily reminder failed")
+        out["errors"].append(traceback.format_exc())
+    return ok(out)
+
+
+@app.get("/reminders/weekly")
+def reminders_weekly(p: Principal = Depends(need("read"))):
+    """The weekly digest: overdue, due and events in the next 7 days, added in the last 7 days,
+    and the review queue."""
+    t = today()
+    out = {"send": False, "text": "", "counts": {}, "errors": []}
+    try:
+        with db.read() as cur:
+            d = store.due(cur, t, 7)
+            added = store.added_since(cur, dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=7))
+            c = store.counts(cur)
+        out.update(messages.weekly(d, added, c, t))
+    except Exception:
+        log.exception("weekly digest failed")
+        out["errors"].append(traceback.format_exc())
+    return ok(out)
+
+
 # --- links, search, history, sync, notify -------------------------------------------------------
 
 @app.post("/links")
@@ -240,7 +276,10 @@ def notify(data: dict = Body(...), p: Principal = Depends(need("notify"))):
     if not settings.notify_webhook:
         raise HTTPException(503, "HOMEBRAIN_NOTIFY_WEBHOOK is not set")
     body = json.dumps({"text": text[:4000], "from": p.actor}).encode()
-    req = urllib.request.Request(settings.notify_webhook, data=body, headers={"content-type": "application/json"})
+    headers = {"content-type": "application/json", "user-agent": "homebrain-api"}
+    if settings.notify_secret:
+        headers["x-homebrain-secret"] = settings.notify_secret
+    req = urllib.request.Request(settings.notify_webhook, data=body, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
             return ok({"sent": True, "status": r.status})

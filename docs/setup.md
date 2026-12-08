@@ -86,3 +86,9 @@ public address into the app. The app reads the rest from `/discovery`.
 ## 8. Seed data
 Put the private seed file on the VM (not in this repo) and load it:
 `sudo -u homebrain homebrain import < /var/lib/homebrain/seed.json`.
+
+## 9. n8n reminders and notify
+Import the workflows in `n8n/` and follow `n8n/README.md`: fill in each Settings node, make the
+"Home Brain hb-n8n" Custom Auth credential with the account's token, run each once by hand, then
+switch them on. For `homebrain notify`, set `HOMEBRAIN_NOTIFY_SECRET` and `HOMEBRAIN_NOTIFY_WEBHOOK`
+in `server/.env`.

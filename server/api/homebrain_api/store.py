@@ -266,6 +266,13 @@ def due(cur, today, days):
     return out
 
 
+def added_since(cur, since, limit=50):
+    """Live entries created since `since` (a datetime), newest first."""
+    cur.execute("""SELECT * FROM entries WHERE deleted_at IS NULL AND created_at >= %s
+                    ORDER BY created_at DESC LIMIT %s""", (since, limit))
+    return [_row(r) for r in cur.fetchall()]
+
+
 def mark_done(cur, entry_id, actor, done_on, note=""):
     """Non-recurring: status done. Recurring: record the occurrence as its own done entry linked
     'occurrence of', then roll next_due forward from the done date."""

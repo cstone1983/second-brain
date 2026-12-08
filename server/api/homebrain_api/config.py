@@ -43,6 +43,7 @@ class Settings:
         self.oidc_audiences = [a.strip() for a in _env("HOMEBRAIN_OIDC_AUDIENCES", "").split(",") if a.strip()]
         self.actors = parse_actor_map(_env("HOMEBRAIN_ACTORS", ""))
         self.notify_webhook = _env("HOMEBRAIN_NOTIFY_WEBHOOK", "")
+        self.notify_secret = _env("HOMEBRAIN_NOTIFY_SECRET", "")
         self.ollama_url = _env("HOMEBRAIN_OLLAMA_URL", "")
         self.ollama_model = _env("HOMEBRAIN_OLLAMA_MODEL", "")
         self.extract_interval_s = _int("HOMEBRAIN_EXTRACT_INTERVAL_S", 60)
