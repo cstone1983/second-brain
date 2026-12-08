@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+server/.env
+*.env
+!server/.env.example
+seed*.json
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.jks
+*.keystore

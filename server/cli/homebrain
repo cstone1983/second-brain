@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""homebrain — Claude's way into Home Brain, run on the VM through the Server Agent Hub.
+
+    echo '{"title": "Pump the septic", "type": "maintenance"}' | homebrain add
+    echo '{"q": "water filter"}' | homebrain search
+
+JSON in on stdin (optional for actions that need nothing), JSON out on stdout. Exit code 0 on
+success, 1 on an error the API reported (the JSON says why), 2 on a usage or set-up problem.
+Standard library only.
+
+It talks to the Home Brain API (default http://127.0.0.1:8080) with a token for an Authentik
+service account, got by the client_credentials grant and cached until it expires. Settings come
+from /etc/homebrain/cli.env (or $HOMEBRAIN_CLI_ENV), readable only by the user the hub runs this
+as:
+
+    HOMEBRAIN_API_URL=http://127.0.0.1:8080
+    HOMEBRAIN_TOKEN_URL=https://<authentik>/application/o/token/
+    HOMEBRAIN_CLIENT_ID=<client id of the machine provider>
+    HOMEBRAIN_USERNAME=hb-claude            # or hb-review for the nightly review job
+    HOMEBRAIN_APP_PASSWORD=<the service account's app-password token>
+
+There is deliberately no action for raw SQL, hard deletes or schema changes.
+"""
+import base64
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ACTIONS = {
+    # action: (help, needs stdin)
+    "home": ("What needs attention: counts, overdue, due soon, needs_chris, unreviewed. {days?}", False),
+    "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, tags?, review_status?}. Add {\"kind\": \"person\"|\"asset\"} for people/assets.", True),
+    "update": ("Change fields. {id, kind?, ...fields}", True),
+    "get": ("One item with links, attachments and history. {id, kind?}", True),
+    "search": ("Full-text search over everything. {q, kinds?: [entry, person, asset, attachment], limit?}", True),
+    "list": ("List entries. {area?, type?, status?, review_status?, property?, tag?, date_from?, date_to?, order?: updated|date|date_desc|created, limit?, offset?}; {kind: person|asset|attachment} lists those.", False),
+    "due": ("Overdue, due soon and upcoming events. {days?}", False),
+    "done": ("Mark done; recurring items schedule the next one. {id, done_on?, note?}", True),
+    "link": ("Link two items. {from_type, from_id, to_type, to_id, kind?}", True),
+    "unlink": ("Remove a link. {id}", True),
+    "tag": ("Add/remove tags. {id, kind?, add?: [..], remove?: [..]}", True),
+    "attach": ("Attach a file. {data_base64, filename, entry_id?, asset_id?, person_id?, description?, taken_at?}", True),
+    "soft-delete": ("Hide an item (can be restored). {id, kind?}", True),
+    "restore": ("Bring a soft-deleted item back. {id, kind?}", True),
+    "history": ("Change history. {id, kind?} for one item, or {since_id?, actor?, limit?} for recent changes.", False),
+    "revert": ("Undo one change from history. {history_id}", True),
+    "notify": ("Send a short message to Chris through n8n (Telegram). {text}", True),
+    "whoami": ("Which account this CLI signs in as.", False),
+    "import": ("Bulk add from a file: {items: [{kind?, ref?, ...fields}], links?: [{from, to, kind?}]} where from/to are refs. Used for the private seed file.", True),
+}
+
+KINDS = {"entry": "entries", "person": "people", "asset": "assets", "attachment": "attachments"}
+
+
+def out(obj, code=0):
+    sys.stdout.write(json.dumps(obj, indent=2, default=str) + "\n")
+    sys.exit(code)
+
+
+def fail(msg, code=2, **extra):
+    d = {"ok": False, "error": msg}
+    d.update(extra)
+    out(d, code)
+
+
+def load_env():
+    cfg = {"HOMEBRAIN_API_URL": "http://127.0.0.1:8080", "HOMEBRAIN_TOKEN_URL": "", "HOMEBRAIN_CLIENT_ID": "",
+           "HOMEBRAIN_USERNAME": "", "HOMEBRAIN_APP_PASSWORD": ""}
+    path = os.environ.get("HOMEBRAIN_CLI_ENV", "/etc/homebrain/cli.env")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, _, v = line.partition("=")
+                cfg[k.strip()] = v.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    except PermissionError:
+        fail("can't read %s (permissions)" % path)
+    for k in list(cfg):
+        if os.environ.get(k):
+            cfg[k] = os.environ[k]
+    return cfg
+
+
+def cache_path(cfg):
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "homebrain", "token-%s.json" % (cfg.get("HOMEBRAIN_USERNAME") or "default"))
+
+
+def get_token(cfg, force=False):
+    if os.environ.get("HOMEBRAIN_TOKEN"):  # for testing
+        return os.environ["HOMEBRAIN_TOKEN"]
+    p = cache_path(cfg)
+    if not force:
+        try:
+            with open(p, encoding="utf-8") as f:
+                c = json.load(f)
+            if c.get("expires_at", 0) > time.time() + 60 and c.get("access_token"):
+                return c["access_token"]
+        except Exception:
+            pass
+    need = [k for k in ("HOMEBRAIN_TOKEN_URL", "HOMEBRAIN_CLIENT_ID", "HOMEBRAIN_USERNAME", "HOMEBRAIN_APP_PASSWORD") if not cfg.get(k)]
+    if need:
+        fail("not configured: %s missing in cli.env" % ", ".join(need))
+    body = urllib.parse.urlencode({
+        "grant_type": "client_credentials", "client_id": cfg["HOMEBRAIN_CLIENT_ID"],
+        "username": cfg["HOMEBRAIN_USERNAME"], "password": cfg["HOMEBRAIN_APP_PASSWORD"], "scope": "openid profile",
+    }).encode()
+    req = urllib.request.Request(cfg["HOMEBRAIN_TOKEN_URL"], data=body,
+                                 headers={"content-type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            tok = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        fail("sign-in refused by Authentik (HTTP %s)" % e.code, detail=e.read().decode(errors="replace")[:500])
+    except Exception as e:
+        fail("could not reach Authentik: %s" % e)
+    access = tok.get("access_token") or ""
+    if not access:
+        fail("Authentik returned no access token")
+    try:
+        os.makedirs(os.path.dirname(p), mode=0o700, exist_ok=True)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"access_token": access, "expires_at": time.time() + int(tok.get("expires_in") or 300)}, f)
+    except Exception:
+        pass
+    return access
+
+
+def api(cfg, method, path, payload=None, query=None, retry=True):
+    url = cfg["HOMEBRAIN_API_URL"].rstrip("/") + path
+    if query:
+        q = {k: (",".join(v) if isinstance(v, list) else v) for k, v in query.items() if v not in (None, "", [])}
+        if q:
+            url += "?" + urllib.parse.urlencode(q)
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
+        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json", "accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        text = e.read().decode(errors="replace")
+        if e.code == 401 and retry and not os.environ.get("HOMEBRAIN_TOKEN"):
+            get_token(cfg, force=True)
+            return api(cfg, method, path, payload, query, retry=False)
+        try:
+            body = json.loads(text)
+        except Exception:
+            body = {"error": text[:2000]}
+        d = {"ok": False, "status": e.code}
+        d.update(body if isinstance(body, dict) else {"error": body})
+        out(d, 1)
+    except urllib.error.URLError as e:
+        fail("Home Brain API unreachable at %s: %s" % (cfg["HOMEBRAIN_API_URL"], e.reason))
+
+
+def table(d, default="entries"):
+    k = (d.pop("kind", None) or "").lower()
+    if not k:
+        return default
+    if k in KINDS:
+        return KINDS[k]
+    if k in KINDS.values():
+        return k
+    fail("kind must be one of: %s" % ", ".join(KINDS))
+
+
+def need_id(d, key="id"):
+    v = d.pop(key, None)
+    if not v:
+        fail("%s is required" % key)
+    return str(v)
+
+
+def run(action, d, cfg):
+    if action == "whoami":
+        return api(cfg, "GET", "/me")
+    if action == "home":
+        return api(cfg, "GET", "/home", query={"days": d.get("days")})
+    if action == "add":
+        return api(cfg, "POST", "/" + table(d), d)
+    if action == "update":
+        t = table(d)
+        return api(cfg, "PATCH", "/%s/%s" % (t, need_id(d)), d)
+    if action == "get":
+        t = table(d)
+        return api(cfg, "GET", "/%s/%s" % (t, need_id(d)), query={"include_deleted": "true" if d.get("include_deleted") else None})
+    if action == "search":
+        if not d.get("q"):
+            fail("q is required")
+        return api(cfg, "GET", "/search", query={"q": d["q"], "kinds": d.get("kinds"), "limit": d.get("limit")})
+    if action == "list":
+        t = table(d)
+        if t == "entries":
+            return api(cfg, "GET", "/entries", query=d)
+        return api(cfg, "GET", "/" + t, query=d)
+    if action == "due":
+        return api(cfg, "GET", "/due", query={"days": d.get("days")})
+    if action == "done":
+        return api(cfg, "POST", "/entries/%s/done" % need_id(d), d)
+    if action == "link":
+        return api(cfg, "POST", "/links", d)
+    if action == "unlink":
+        return api(cfg, "POST", "/links/%s/delete" % need_id(d))
+    if action == "tag":
+        t = table(d)
+        return api(cfg, "POST", "/%s/%s/tags" % (t, need_id(d)), {"add": d.get("add"), "remove": d.get("remove")})
+    if action == "attach":
+        raw = d.pop("data_base64", None)
+        if not raw:
+            fail("data_base64 is required")
+        try:
+            base64.b64decode(raw, validate=True)
+        except Exception:
+            fail("data_base64 is not valid base64")
+        d["data_base64"] = raw
+        return api(cfg, "POST", "/attachments/upload-json", d)
+    if action == "soft-delete":
+        t = table(d)
+        return api(cfg, "POST", "/%s/%s/delete" % (t, need_id(d)))
+    if action == "restore":
+        t = table(d)
+        return api(cfg, "POST", "/%s/%s/restore" % (t, need_id(d)))
+    if action == "history":
+        if d.get("id"):
+            t = table(d)
+            return {"items": api(cfg, "GET", "/%s/%s" % (t, need_id(d)), query={"include_deleted": "true"}).get("history", [])}
+        return api(cfg, "GET", "/history", query={"since_id": d.get("since_id"), "actor": d.get("actor"), "limit": d.get("limit")})
+    if action == "revert":
+        return api(cfg, "POST", "/history/%s/revert" % need_id(d, "history_id"))
+    if action == "notify":
+        return api(cfg, "POST", "/notify", {"text": d.get("text")})
+    if action == "import":
+        return do_import(cfg, d)
+    fail("unknown action")
+
+
+def do_import(cfg, d):
+    items = d.get("items") or []
+    if not isinstance(items, list):
+        fail("items must be a list")
+    refs, made, errors = {}, [], []
+    kind_name = {"entries": "entry", "people": "person", "assets": "asset"}
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
+            errors.append({"index": i, "error": "not an object"})
+            continue
+        item = dict(item)
+        ref = item.pop("ref", None)
+        t = table(item)
+        if t == "entries":
+            item.setdefault("source", "import")
+        try:
+            r = api_soft(cfg, "POST", "/" + t, item)
+        except RuntimeError as e:
+            errors.append({"index": i, "ref": ref, "error": str(e)})
+            continue
+        made.append({"ref": ref, "kind": kind_name.get(t, t), "id": r.get("id")})
+        if ref:
+            refs[ref] = (kind_name.get(t, t), r.get("id"))
+    for j, ln in enumerate(d.get("links") or []):
+        a, b = refs.get((ln or {}).get("from")), refs.get((ln or {}).get("to"))
+        if not a or not b:
+            errors.append({"link": j, "error": "unknown ref"})
+            continue
+        try:
+            api_soft(cfg, "POST", "/links", {"from_type": a[0], "from_id": a[1], "to_type": b[0], "to_id": b[1],
+                                             "kind": ln.get("kind") or "related"})
+        except RuntimeError as e:
+            errors.append({"link": j, "error": str(e)})
+    return {"created": made, "errors": errors}
+
+
+def api_soft(cfg, method, path, payload):
+    """Like api() but raises instead of exiting, so one bad import row doesn't stop the rest."""
+    url = cfg["HOMEBRAIN_API_URL"].rstrip("/") + path
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method=method, headers={
+        "authorization": "Bearer " + get_token(cfg), "content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "{}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("HTTP %s: %s" % (e.code, e.read().decode(errors="replace")[:500]))
+    except urllib.error.URLError as e:
+        raise RuntimeError("unreachable: %s" % e.reason)
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help", "help"):
+        out({"usage": "homebrain <action> < input.json", "actions": {k: v[0] for k, v in ACTIONS.items()}})
+    action = argv[1]
+    if action not in ACTIONS:
+        fail("unknown action %r; run `homebrain help`" % action)
+    raw = ""
+    if not sys.stdin.isatty():
+        raw = sys.stdin.read()
+    d = {}
+    if raw.strip():
+        try:
+            d = json.loads(raw)
+        except json.JSONDecodeError as e:
+            fail("stdin is not valid JSON: %s" % e)
+        if not isinstance(d, dict):
+            fail("stdin must be a JSON object")
+    elif ACTIONS[action][1]:
+        fail("%s needs JSON on stdin: %s" % (action, ACTIONS[action][0]))
+    result = run(action, d, load_env())
+    out({"ok": True, "result": result})
+
+
+if __name__ == "__main__":
+    main(sys.argv)

@@ -1,0 +1,341 @@
+"""Home Brain API (FastAPI).
+
+Errors: 400 bad input, 401/403 sign-in, 404 not found, 409 conflict (e.g. the review job trying
+to change a field Chris set). Any other failure is a 500 whose body carries the formatted
+traceback, per Chris's rule, so problems are visible without digging through logs.
+"""
+import datetime as dt
+import logging
+import traceback
+import zoneinfo
+from contextlib import asynccontextmanager
+
+from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
+
+from . import __version__, db, store
+from .auth import Principal, need, principal
+from .config import settings
+from .fields import Invalid, LINK_TYPES, TABLE_OF
+from .store import Conflict, NotFound
+
+log = logging.getLogger("homebrain.api")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+@asynccontextmanager
+async def lifespan(app):
+    state = {"migrations": [], "error": ""}
+    try:
+        if settings.database_url:
+            state["migrations"] = db.migrate()
+    except Exception:
+        state["error"] = traceback.format_exc()
+        log.error("migration failed:\n%s", state["error"])
+    app.state.startup = state
+    try:
+        from . import extract
+        extract.start_worker()
+    except Exception:
+        log.exception("extraction worker did not start")
+    yield
+    db.close_pool()
+
+
+app = FastAPI(title="Home Brain", version=__version__, lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url="/openapi.json")
+
+
+@app.exception_handler(Invalid)
+async def _invalid(request: Request, exc: Invalid):
+    return JSONResponse(status_code=400, content={"error": str(exc)})
+
+
+@app.exception_handler(NotFound)
+async def _notfound(request: Request, exc: NotFound):
+    return JSONResponse(status_code=404, content={"error": str(exc)})
+
+
+@app.exception_handler(Conflict)
+async def _conflict(request: Request, exc: Conflict):
+    return JSONResponse(status_code=409, content={"error": str(exc), "detail": exc.detail})
+
+
+@app.exception_handler(HTTPException)
+async def _http(request: Request, exc: HTTPException):
+    return JSONResponse(status_code=exc.status_code, content={"error": exc.detail},
+                        headers=getattr(exc, "headers", None))
+
+
+@app.exception_handler(Exception)
+async def _crash(request: Request, exc: Exception):
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    log.error("500 on %s %s\n%s", request.method, request.url.path, tb)
+    return JSONResponse(status_code=500, content={"error": "server error", "traceback": tb})
+
+
+def ok(data):
+    return JSONResponse(content=jsonable_encoder(data))
+
+
+def today():
+    try:
+        return dt.datetime.now(zoneinfo.ZoneInfo(settings.timezone)).date()
+    except Exception:
+        return dt.date.today()
+
+
+def _table(kind):
+    t = {"entries": "entries", "people": "people", "assets": "assets", "attachments": "attachments"}.get(kind)
+    if not t:
+        raise HTTPException(404, "unknown collection %s" % kind)
+    return t
+
+
+def _kind_of(table):
+    return {v: k for k, v in TABLE_OF.items()}.get(table, "entry")
+
+
+# --- health ------------------------------------------------------------------------------------
+
+@app.get("/health")
+def health():
+    out = {"ok": False, "version": __version__, "database": "N/A", "problems": [], "migrations": []}
+    out["problems"] = settings.problems()
+    st = getattr(app.state, "startup", {}) or {}
+    out["migrations"] = st.get("migrations", [])
+    if st.get("error"):
+        out["problems"].append("migration failed (see logs)")
+    try:
+        with db.read() as cur:
+            cur.execute("SELECT max(name) AS m FROM schema_migrations")
+            out["database"] = (cur.fetchone() or {}).get("m") or "N/A"
+    except Exception as e:
+        out["problems"].append("database unreachable: %s" % type(e).__name__)
+    out["ok"] = not out["problems"]
+    return JSONResponse(status_code=200 if out["ok"] else 503, content=out)
+
+
+@app.get("/me")
+def me(p: Principal = Depends(principal)):
+    from .auth import PERMISSIONS
+    return ok({"actor": p.actor, "username": p.username, "permissions": sorted(PERMISSIONS.get(p.actor, []))})
+
+
+# --- home --------------------------------------------------------------------------------------
+
+@app.get("/home")
+def home(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read"))):
+    """Everything the Today screen needs in one call."""
+    out = {"counts": {"unreviewed": 0, "needs_chris": 0, "entries": 0, "people": 0, "assets": 0, "attachments": 0},
+           "due": {"today": today().isoformat(), "days": days, "overdue": [], "due_soon": [], "upcoming_events": []},
+           "needs_chris": [], "unreviewed": [], "errors": []}
+    base = {"include_deleted": False, "limit": 50, "order": "updated"}
+    parts = (
+        ("counts", lambda cur: store.counts(cur)),
+        ("due", lambda cur: store.due(cur, today(), days)),
+        ("needs_chris", lambda cur: store.list_entries(cur, dict(base, review_status="needs_chris"))),
+        ("unreviewed", lambda cur: store.list_entries(cur, dict(base, review_status="unreviewed"))),
+    )
+    # Each part falls back to its empty default on failure, so one bad query never blanks the
+    # whole home screen; the error is reported alongside.
+    for key, fn in parts:
+        try:
+            with db.read() as cur:
+                out[key] = fn(cur)
+        except Exception:
+            log.exception("home: %s failed", key)
+            out["errors"].append({"part": key, "traceback": traceback.format_exc()})
+    return ok(out)
+
+
+@app.get("/due")
+def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read"))):
+    with db.read() as cur:
+        return ok(store.due(cur, today(), days))
+
+
+# --- links, search, history, sync, notify -------------------------------------------------------
+
+@app.post("/links")
+def link(data: dict = Body(...), p: Principal = Depends(need("write"))):
+    d = data or {}
+    with db.tx(p.actor) as cur:
+        return ok(store.add_link(cur, d.get("from_type"), d.get("from_id"), d.get("to_type"), d.get("to_id"),
+                                 d.get("kind") or "related"))
+
+
+@app.post("/links/{link_id}/delete")
+def unlink(link_id: str, p: Principal = Depends(need("write"))):
+    with db.tx(p.actor) as cur:
+        return ok(store.unlink(cur, link_id))
+
+
+@app.get("/search")
+def search(q: str = "", kinds: str = "", limit: int = Query(50, ge=1, le=200), p: Principal = Depends(need("read"))):
+    ks = [k.strip() for k in kinds.split(",") if k.strip() in LINK_TYPES] or None
+    with db.read() as cur:
+        return ok({"items": store.search(cur, q, ks, limit)})
+
+
+@app.get("/history")
+def history(since_id: int = 0, actor: str = "", limit: int = Query(200, ge=1, le=1000),
+            p: Principal = Depends(need("read"))):
+    with db.read() as cur:
+        return ok({"items": store.history_recent(cur, since_id, actor or None, limit)})
+
+
+@app.post("/history/{history_id}/revert")
+def revert(history_id: int, p: Principal = Depends(need("revert"))):
+    with db.tx(p.actor) as cur:
+        return ok(store.revert(cur, history_id, p.actor))
+
+
+@app.get("/sync")
+def sync(since: str = "", limit: int = Query(1000, ge=1, le=5000), p: Principal = Depends(need("read"))):
+    with db.read() as cur:
+        return ok(store.sync(cur, since, limit))
+
+
+@app.post("/notify")
+def notify(data: dict = Body(...), p: Principal = Depends(need("notify"))):
+    """Passes a short message to n8n (which sends it on Telegram). {"text": "..."}."""
+    import json
+    import urllib.request
+    text = str((data or {}).get("text") or "").strip()
+    if not text:
+        raise Invalid("text is required")
+    if not settings.notify_webhook:
+        raise HTTPException(503, "HOMEBRAIN_NOTIFY_WEBHOOK is not set")
+    body = json.dumps({"text": text[:4000], "from": p.actor}).encode()
+    req = urllib.request.Request(settings.notify_webhook, data=body, headers={"content-type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return ok({"sent": True, "status": r.status})
+    except Exception as e:
+        raise HTTPException(502, "notify webhook failed: %s" % type(e).__name__)
+
+
+# --- entries -----------------------------------------------------------------------------------
+
+def list_filters(area, type, status, review_status, property, source, tag, date_from, date_to,
+                 updated_since, include_deleted, order, limit, offset):
+    return {"area": area, "type": type, "status": status, "review_status": review_status,
+            "property": property, "source": source, "tag": tag, "date_from": date_from,
+            "date_to": date_to, "updated_since": updated_since, "include_deleted": include_deleted,
+            "order": order, "limit": limit, "offset": offset}
+
+
+@app.get("/entries")
+def list_entries(area: str = "", type: str = "", status: str = "", review_status: str = "", property: str = "",
+                 source: str = "", tag: str = "", date_from: str = "", date_to: str = "", updated_since: str = "",
+                 include_deleted: bool = False, order: str = "updated",
+                 limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+                 p: Principal = Depends(need("read"))):
+    f = list_filters(area, type, status, review_status, property, source, tag, date_from, date_to,
+                     updated_since, include_deleted, order, limit, offset)
+    with db.read() as cur:
+        return ok({"items": store.list_entries(cur, f)})
+
+
+def _defaults_for(table, p):
+    """Where a new row comes from and whether it waits for review, by who made it."""
+    if table != "entries" and table != "attachments":
+        return {}
+    source = {"chris": "app", "n8n": "n8n"}.get(p.actor, "chat")
+    review = "reviewed" if p.actor in ("claude", "claude-review") else "unreviewed"
+    return {"source": source, "review_status": review}
+
+
+@app.post("/{kind}")
+def create(kind: str, data: dict = Body(...), p: Principal = Depends(principal)):
+    table = _table(kind)
+    if table == "attachments":
+        raise HTTPException(400, "upload files with POST /attachments/upload")
+    if not (p.can("write") or (table == "entries" and p.can("capture"))):
+        raise HTTPException(403, "%s may not add %s" % (p.actor, table))
+    if not p.can("write"):
+        # capture-only clients (n8n) may only file raw captures for review
+        data = dict(data)
+        data["type"] = "capture"
+        data.pop("review_status", None)
+    with db.tx(p.actor) as cur:
+        return ok(store.create(cur, table, data, p.actor, defaults=_defaults_for(table, p)))
+
+
+@app.post("/entries/capture")
+def capture(data: dict = Body(...), p: Principal = Depends(need("capture"))):
+    """One-line capture: {"text": "...", "source": "telegram"}; becomes an unreviewed capture."""
+    text = str((data or {}).get("text") or "").strip()
+    if not text:
+        raise Invalid("text is required")
+    title, _, rest = text.partition("\n")
+    source = (data or {}).get("source") or _defaults_for("entries", p)["source"]
+    with db.tx(p.actor) as cur:
+        return ok(store.create(cur, "entries", {"title": title[:200], "body": text if (rest or len(title) > 200) else "",
+                                                "type": "capture", "source": source,
+                                                "review_status": "unreviewed"}, p.actor))
+
+
+@app.get("/{kind}/{row_id}")
+def get_one(kind: str, row_id: str, include_deleted: bool = False, p: Principal = Depends(need("read"))):
+    table = _table(kind)
+    out = {"item": None, "links": [], "attachments": [], "history": []}
+    with db.read() as cur:
+        out["item"] = store.get(cur, table, row_id, include_deleted=include_deleted)
+        out["links"] = store.links_of(cur, _kind_of(table), row_id)
+        if table in ("entries", "assets", "people"):
+            col = {"entries": "entry_id", "assets": "asset_id", "people": "person_id"}[table]
+            cur.execute("SELECT * FROM attachments WHERE " + col + " = %s AND deleted_at IS NULL ORDER BY created_at", (row_id,))
+            out["attachments"] = [store._row(r) for r in cur.fetchall()]
+        out["history"] = store.history_for(cur, table, row_id, limit=50)
+    return ok(out)
+
+
+@app.patch("/{kind}/{row_id}")
+def patch(kind: str, row_id: str, data: dict = Body(...), p: Principal = Depends(need("write"))):
+    table = _table(kind)
+    with db.tx(p.actor) as cur:
+        return ok(store.update(cur, table, row_id, data, p.actor))
+
+
+@app.post("/{kind}/{row_id}/delete")
+def soft_delete(kind: str, row_id: str, p: Principal = Depends(need("delete"))):
+    with db.tx(p.actor) as cur:
+        return ok(store.soft_delete(cur, _table(kind), row_id))
+
+
+@app.post("/{kind}/{row_id}/restore")
+def restore(kind: str, row_id: str, p: Principal = Depends(need("delete"))):
+    with db.tx(p.actor) as cur:
+        return ok(store.restore(cur, _table(kind), row_id))
+
+
+@app.post("/{kind}/{row_id}/tags")
+def tags(kind: str, row_id: str, data: dict = Body(...), p: Principal = Depends(need("write"))):
+    table = _table(kind)
+    if table == "attachments":
+        raise HTTPException(400, "attachments have no tags; tag the entry instead")
+    with db.tx(p.actor) as cur:
+        return ok(store.tag(cur, table, row_id, add=(data or {}).get("add"), remove=(data or {}).get("remove"),
+                            actor=p.actor))
+
+
+@app.post("/entries/{row_id}/done")
+def done(row_id: str, data: dict = Body(default={}), p: Principal = Depends(need("done"))):
+    data = data or {}
+    from .fields import _date
+    on = _date(data.get("done_on"), "done_on") or today()
+    with db.tx(p.actor) as cur:
+        return ok(store.mark_done(cur, row_id, p.actor, on, note=str(data.get("note") or "")))
+
+
+@app.get("/{kind}")
+def list_other(kind: str, q: str = "", review_status: str = "", include_deleted: bool = False,
+               limit: int = Query(200, ge=1, le=500), offset: int = Query(0, ge=0),
+               p: Principal = Depends(need("read"))):
+    table = _table(kind)
+    with db.read() as cur:
+        return ok({"items": store.list_simple(cur, table, include_deleted, limit, offset, q or None,
+                                              review_status or None)})

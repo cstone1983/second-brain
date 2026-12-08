@@ -1,0 +1,8 @@
+[Unit]
+Description=Home Brain encrypted database dump
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/homebrain/server/deploy/backup.sh

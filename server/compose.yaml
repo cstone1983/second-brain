@@ -1,0 +1,62 @@
+# Home Brain on its own VM. Copy .env.example to .env and fill it in first (see docs/setup.md).
+#
+# - db: Postgres 16 with pgvector, on an internal network, no published ports.
+# - api: the only thing reachable from outside the VM, on HB_API_BIND:8080. Keep the VM firewall
+#   (Proxmox) limiting who can reach that port: Docker's published ports skip ufw.
+# - cloudflared (optional, profile "tunnel"): only if the tunnel should run on this VM rather than
+#   on the existing tunnel host.
+name: homebrain
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: homebrain
+      POSTGRES_USER: homebrain
+      POSTGRES_PASSWORD: ${HB_DB_PASSWORD:?set HB_DB_PASSWORD in .env}
+    volumes:
+      - ${HB_DATA_DIR:-/srv/homebrain}/postgres:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U homebrain -d homebrain"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: &logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  api:
+    build:
+      context: .
+      dockerfile: api/Dockerfile
+    image: homebrain-api:local
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    env_file: .env
+    environment:
+      HOMEBRAIN_DATABASE_URL: postgresql://homebrain:${HB_DB_PASSWORD}@db:5432/homebrain
+      HOMEBRAIN_FILES_DIR: /srv/homebrain/files
+    volumes:
+      - ${HB_DATA_DIR:-/srv/homebrain}/files:/srv/homebrain/files
+    ports:
+      - "${HB_API_BIND:-127.0.0.1}:8080:8080"
+    networks: [internal, edge]
+    logging: *logs
+
+  cloudflared:
+    profiles: [tunnel]
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${HB_TUNNEL_TOKEN:-}
+    networks: [edge]
+    logging: *logs
+
+networks:
+  internal:
+    internal: true
+  edge: {}
