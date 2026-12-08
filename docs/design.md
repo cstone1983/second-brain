@@ -1,0 +1,123 @@
+# Home Brain — design and decisions
+
+docs/requirements.md is the plan of record. This file records what changed since, and how the
+pieces fit. Decisions are dated and in Chris's words where he gave them.
+
+## Decisions since the requirements
+
+| Topic | Decision | When |
+|---|---|---|
+| Claude's write path | The `homebrain` CLI calls Home Brain's own API on the VM's loopback, not `docker exec`. One write path, so validation and history live in one place, and the CLI needs no Docker access. | Dec 7 |
+| Unknown-date search | Only the nightly Claude review does it. n8n sends plain due and overdue alerts. | Dec 7 |
+| Claude review job | A scheduled routine in a Claude chat, using the `homebrain` CLI through the Server Agent Hub. No Claude API anywhere: "I'm not going to use the Claude API at all." | Dec 6, Dec 7 |
+| API timing | The API core is in phase 1, because the CLI needs it. | Dec 7 |
+| Backups | The VM goes in the existing Proxmox/PBS backups; the nightly encrypted `pg_dump` lands on the VM disk so PBS carries it. | Dec 7 |
+| Outside access | "Outside access will be through a Cloudflare tunnel." | Dec 7 |
+| Access control | "Access control will be through the auth server." The API checks Authentik-issued tokens itself (below). | Dec 7 |
+| Inbox | No inbox table: captures are entries with `type = capture` and `review_status = unreviewed`. | Dec 6 |
+| App home | Three layouts (Today, Timeline, Spaces), picked in Settings. Today is the default home; Spaces is the Browse tab. | Dec 6, Dec 7 |
+| Distribution | The app ships through Stone Apps: app-builder builds it from `main`, the store watcher publishes it. | Dec 7 |
+| Commits | "Every change as we go should be pushed to main branch." | Dec 7 |
+
+## Pieces
+
+```
+ phone app ──► Cloudflare tunnel ──┐
+ (Authentik OIDC, PKCE)            │
+                                   ▼
+ n8n ──────────────────────► FastAPI (homebrain-api) ──► Postgres (no published ports)
+ (Authentik service account)       ▲            │
+                                   │            └──► /srv/homebrain/files (photos, PDFs, thumbnails)
+ homebrain CLI on the VM ──────────┘
+ (Authentik service account, 127.0.0.1)
+ ▲
+ Server Agent Hub ◄── Claude chat (and the nightly review routine)
+```
+
+- **server/compose.yaml**: `db` (Postgres 16 + pgvector image), `api`, and an optional `cloudflared`
+  service. Only the API publishes a port, and only on 127.0.0.1. Postgres sits on an internal
+  network.
+- **server/db/migrations**: plain SQL, applied in order by the API at start-up
+  (`schema_migrations` table). The history trigger and soft deletes live here.
+- **server/api**: the FastAPI app.
+- **server/cli/homebrain**: one Python file, standard library only, JSON on stdin and stdout.
+- **android/**: the app (Kotlin, Jetpack Compose).
+- **n8n/**: workflow exports to import into n8n (alerts, Telegram capture, watched folder).
+
+## Sign-in: Authentik tokens, checked by the API
+
+The API never sits behind Authentik's login page, because the app, n8n and the CLI can't click
+through a browser sign-in. Instead it validates Authentik's JWTs itself on every call:
+
+- **Signature:** RS256 against the provider's JWKS (`<issuer>jwks/`), cached and refreshed on an
+  unknown key id.
+- **Claims:** `iss` must equal the configured issuer, `aud` must contain one of the allowed client
+  ids, `exp`/`nbf` checked with 60 s leeway.
+- **Who it is:** the `preferred_username` claim (falls back to `sub`) is looked up in
+  `HOMEBRAIN_ACTORS`, e.g. `chris=chris,hb-claude=claude,hb-review=claude-review,hb-n8n=n8n`.
+  A valid token whose user is not listed gets 403. The actor becomes `changed_by` in history.
+
+| Client | How it gets a token |
+|---|---|
+| Android app | Authorization code + PKCE in a browser tab (AppAuth), public client, refresh token kept in encrypted storage. |
+| n8n | Authentik service account `hb-n8n`, `client_credentials` grant with the account's app-password token. |
+| `homebrain` CLI | Authentik service account `hb-claude` (and `hb-review` for the nightly job), same grant. |
+
+Web pages (if any are added later) go behind the usual Authentik forward-auth page like his other
+services; the API itself does not.
+
+### What each actor may do
+
+| Action | chris | claude | claude-review | n8n |
+|---|---|---|---|---|
+| Read everything | yes | yes | yes | yes |
+| Add/update entries, people, assets, links, tags | yes | yes | yes | captures only |
+| Attach files | yes | yes | yes | yes |
+| Mark done | yes | yes | yes | yes |
+| Soft-delete / restore | yes | yes | no | no |
+| Revert a change from history | yes | yes | no | no |
+| Hard delete, raw SQL, schema changes | nobody | nobody | nobody | nobody |
+
+`claude-review` may not change a field that `chris` set by hand: the API refuses that field with a
+409 that names it, and the job asks a `needs_chris` question instead (`field_sources` records who
+last set each field).
+
+## Data model as built
+
+Requirements tables, plus the fields the design review added.
+
+- **entries:** `id` (UUID, so the phone can create offline), `title`, `body`, `type`
+  (capture, event, task, maintenance, agreement, note, reference), `area`, `property`, `date`,
+  `date_from`, `date_to`, `date_status`, `next_due`, `lead_days`, `recurrence` (`"6 months"`,
+  `"3 years"`), `status` (open, done, cancelled), `done_at`, `source`
+  (chat, app, telegram, n8n, folder), `review_status`, `review_question`, `tags` (text[]),
+  `field_sources` (JSONB), timestamps, `deleted_at`.
+- **people, assets:** as in the requirements, plus `property` on assets, `tags`, review fields and
+  `deleted_at`.
+- **attachments:** as in the requirements, plus `original_name`, `source`, `extraction_status`,
+  review fields; a duplicate checksum returns the existing attachment.
+- **links:** `from_type/from_id → to_type/to_id`, `kind`.
+- **history:** one row per insert, update, soft delete and restore, with old and new row as JSONB
+  and `changed_by` from the API's `SET LOCAL homebrain.actor`.
+- **Tags** are a `text[]` column rather than a separate table, so history records them with the row.
+- **Search:** a trigger-maintained `tsvector` on entries (title, tags, body), people, assets and
+  attachments (description, extracted text). pgvector later (phase 5).
+
+### Recurring items
+Marking a recurring entry done records the completed occurrence as its own entry (status done,
+dated the day it was done, linked `occurrence of`), then moves the original's `next_due` forward by
+`recurrence` from the done date. The maintenance log is the list of occurrences.
+
+## Phases (as revised)
+
+1. Schema, history trigger, soft deletes, API core with Authentik tokens, `homebrain` CLI, compose
+   file, backup script, private seed import. (Server setup waits for Chris.)
+2. Attachments with thumbnails and text extraction, Telegram capture, watched folder.
+3. Android app, Today first, wired for Stone Apps.
+4. n8n reminders, recurrence, the November custody reminder, weekly digest.
+5. Timeline and Spaces polish, semantic search.
+
+## Still open
+- Files on the VM disk (default here, `/srv/homebrain/files`) or on Fileshare.
+- Extraction model: Ollama URL and model are settings; which machine runs it is his call.
+- VM size.
