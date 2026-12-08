@@ -115,7 +115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (changedServer && auth.signedIn) signOut()
     }
 
-    fun setLayout(v: String) {
+    fun chooseLayout(v: String) {
         prefs.layout = v
         layout = prefs.layout
         refreshHome()

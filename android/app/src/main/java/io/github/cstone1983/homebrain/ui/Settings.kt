@@ -61,8 +61,8 @@ fun SettingsScreen(vm: AppViewModel) {
 
         SectionHeader("Home screen")
         for ((value, label) in LAYOUT_NAMES) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { vm.setLayout(value) }.padding(horizontal = 8.dp)) {
-                RadioButton(selected = vm.layout == value, onClick = { vm.setLayout(value) })
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { vm.chooseLayout(value) }.padding(horizontal = 8.dp)) {
+                RadioButton(selected = vm.layout == value, onClick = { vm.chooseLayout(value) })
                 Text(label)
             }
         }
