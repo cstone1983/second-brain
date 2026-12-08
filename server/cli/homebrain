@@ -17,13 +17,23 @@ as:
     HOMEBRAIN_TOKEN_URL=https://<authentik>/application/o/token/
     HOMEBRAIN_CLIENT_ID=<client id of the machine provider>
     HOMEBRAIN_USERNAME=hb-claude            # or hb-review for the nightly review job
+
+and then one of:
+
+    HOMEBRAIN_KEY_FILE=/etc/homebrain/hb-claude.key   # preferred: a private key made on this VM
+    HOMEBRAIN_KEY_ID=<the key id Authentik knows it by>
     HOMEBRAIN_APP_PASSWORD=<the service account's app-password token>
+
+With a key file the CLI signs a short-lived JWT (RS256, via openssl) and sends it as a client
+assertion; Authentik checks it against the public key it was given. The private key never leaves
+the VM. deploy/machine-key.sh makes the key and prints the public half to give Authentik.
 
 There is deliberately no action for raw SQL, hard deletes or schema changes.
 """
 import base64
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -94,6 +104,30 @@ def cache_path(cfg):
     return os.path.join(base, "homebrain", "token-%s.json" % (cfg.get("HOMEBRAIN_USERNAME") or "default"))
 
 
+def b64url(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def client_assertion(cfg, now=None):
+    """A short-lived RS256 JWT for Authentik's client_credentials grant, signed with openssl so the
+    CLI stays standard-library only. iss and sub are the service account's name."""
+    now = int(now if now is not None else time.time())
+    header = {"alg": "RS256", "typ": "JWT", "kid": cfg["HOMEBRAIN_KEY_ID"]}
+    claims = {"iss": cfg["HOMEBRAIN_USERNAME"], "sub": cfg["HOMEBRAIN_USERNAME"], "aud": cfg["HOMEBRAIN_TOKEN_URL"],
+              "iat": now, "exp": now + 300, "jti": os.urandom(16).hex()}
+    signing_input = "%s.%s" % (b64url(json.dumps(header, separators=(",", ":")).encode()),
+                               b64url(json.dumps(claims, separators=(",", ":")).encode()))
+    try:
+        r = subprocess.run(["openssl", "dgst", "-sha256", "-sign", cfg["HOMEBRAIN_KEY_FILE"]],
+                           input=signing_input.encode(), capture_output=True, timeout=20)
+    except FileNotFoundError:
+        fail("openssl is needed to sign in with a key file")
+    if r.returncode != 0 or not r.stdout:
+        fail("could not sign with the key file %s" % cfg["HOMEBRAIN_KEY_FILE"],
+             detail=r.stderr.decode(errors="replace")[:300])
+    return signing_input + "." + b64url(r.stdout)
+
+
 def get_token(cfg, force=False):
     if os.environ.get("HOMEBRAIN_TOKEN"):  # for testing
         return os.environ["HOMEBRAIN_TOKEN"]
@@ -106,13 +140,22 @@ def get_token(cfg, force=False):
                 return c["access_token"]
         except Exception:
             pass
-    need = [k for k in ("HOMEBRAIN_TOKEN_URL", "HOMEBRAIN_CLIENT_ID", "HOMEBRAIN_USERNAME", "HOMEBRAIN_APP_PASSWORD") if not cfg.get(k)]
+    use_key = bool(cfg.get("HOMEBRAIN_KEY_FILE"))
+    need = [k for k in ("HOMEBRAIN_TOKEN_URL", "HOMEBRAIN_CLIENT_ID", "HOMEBRAIN_USERNAME") if not cfg.get(k)]
+    if use_key and not cfg.get("HOMEBRAIN_KEY_ID"):
+        need.append("HOMEBRAIN_KEY_ID")
+    if not use_key and not cfg.get("HOMEBRAIN_APP_PASSWORD"):
+        need.append("HOMEBRAIN_KEY_FILE or HOMEBRAIN_APP_PASSWORD")
     if need:
         fail("not configured: %s missing in cli.env" % ", ".join(need))
-    body = urllib.parse.urlencode({
-        "grant_type": "client_credentials", "client_id": cfg["HOMEBRAIN_CLIENT_ID"],
-        "username": cfg["HOMEBRAIN_USERNAME"], "password": cfg["HOMEBRAIN_APP_PASSWORD"], "scope": "openid profile",
-    }).encode()
+    form = {"grant_type": "client_credentials", "client_id": cfg["HOMEBRAIN_CLIENT_ID"], "scope": "openid profile"}
+    if use_key:
+        form["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        form["client_assertion"] = client_assertion(cfg)
+    else:
+        form["username"] = cfg["HOMEBRAIN_USERNAME"]
+        form["password"] = cfg["HOMEBRAIN_APP_PASSWORD"]
+    body = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(cfg["HOMEBRAIN_TOKEN_URL"], data=body,
                                  headers={"content-type": "application/x-www-form-urlencoded"})
     try:

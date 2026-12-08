@@ -83,3 +83,29 @@ def test_cli_import(api_url):
     assert code == 0, out
     r = out["result"]
     assert len(r["created"]) == 2 and len(r["errors"]) == 2
+
+
+@pytest.mark.skipif(not __import__("shutil").which("openssl"), reason="needs openssl")
+def test_client_assertion_verifies_with_public_key(tmp_path):
+    """The JWT the CLI signs with a key file checks out against the public key Authentik is given."""
+    import importlib.machinery
+    import importlib.util
+
+    import jwt
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    k = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    keyfile = tmp_path / "hb-claude.key"
+    keyfile.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()))
+    loader = importlib.machinery.SourceFileLoader("hbcli", CLI)
+    spec = importlib.util.spec_from_loader("hbcli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    cfg = {"HOMEBRAIN_KEY_FILE": str(keyfile), "HOMEBRAIN_KEY_ID": "hb-claude-test", "HOMEBRAIN_USERNAME": "hb-claude",
+           "HOMEBRAIN_TOKEN_URL": "https://auth.example/application/o/token/"}
+    assertion = mod.client_assertion(cfg)
+    assert jwt.get_unverified_header(assertion)["kid"] == "hb-claude-test"
+    claims = jwt.decode(assertion, k.public_key(), algorithms=["RS256"], options={"verify_aud": False})
+    assert claims["sub"] == "hb-claude" and claims["exp"] - claims["iat"] == 300

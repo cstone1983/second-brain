@@ -19,15 +19,22 @@ sudo mkdir -p /srv/homebrain/{postgres,files,backups}
 
 ## 3. Authentik
 In Authentik (the auth server), create:
-1. **Provider `homebrain-app`** (OAuth2/OpenID, *public* client, authorization code + PKCE),
-   redirect URI `io.github.cstone1983.homebrain:/oauth2redirect`, signing key set (RS256), scopes
-   `openid profile email offline_access`. Application **Home Brain**, bound to Chris only.
-2. **Provider `homebrain-machines`** (OAuth2/OpenID, confidential), signing key set. Application
-   **Home Brain (machines)**. Machine-to-machine: service accounts sign in with the
-   `client_credentials` grant, their username and an app-password token.
-3. **Service accounts** `hb-claude`, `hb-review`, `hb-n8n`, each with an app-password token,
-   each bound to the machines application.
-4. In `server/.env`: `HOMEBRAIN_OIDC_ISSUERS` lists both providers' issuer URLs and
+1. **Provider `homebrain-app`** (OAuth2/OpenID, *public* client, grant types authorization code
+   and refresh token, PKCE), redirect URI `io.github.cstone1983.homebrain:/oauth2redirect`,
+   signing key set (RS256), scopes `openid profile email offline_access`. Application
+   **Home Brain**, bound to Chris only.
+2. **Provider `homebrain-machines`** (OAuth2/OpenID, confidential, grant type client credentials
+   only), signing key set, scopes `openid profile`. Application **Home Brain (machines)**, with an
+   expression policy that lets in only the Home Brain service accounts.
+3. **Claude's accounts `hb-claude` and `hb-review` use keys, not passwords.** On the VM,
+   `sudo server/deploy/machine-key.sh hb-claude` (and again for `hb-review`) makes a private key in
+   `/etc/homebrain/` and prints only the public half. Each public key goes into its own OAuth
+   source (no login URLs, just the JWKS) whose user mapping names that one account, and both
+   sources are listed under the machines provider's federated sources. The private keys never
+   leave the VM, so no secret is copied anywhere.
+4. **n8n's account `hb-n8n`** is a service account with an app-password token, made in Authentik.
+   Copy the token from Authentik's admin pages straight into n8n's credential.
+5. In `server/.env`: `HOMEBRAIN_OIDC_ISSUERS` lists both providers' issuer URLs and
    `HOMEBRAIN_OIDC_AUDIENCES` both client ids.
 
 ## 4. Start it
@@ -40,10 +47,10 @@ curl -s http://127.0.0.1:8080/health
 ## 5. The homebrain CLI for Claude
 ```sh
 sudo /opt/homebrain/server/deploy/install-cli.sh
-sudo nano /etc/homebrain/cli.env        # token URL, machines client id, hb-claude app password
+sudo nano /etc/homebrain/cli.env        # token URL, machines client id, HOMEBRAIN_KEY_FILE and HOMEBRAIN_KEY_ID
 sudo -u homebrain homebrain whoami
 ```
-For the nightly review job, a second file `/etc/homebrain/review.env` with `hb-review`, used via
+For the nightly review job, a second file `/etc/homebrain/review.env` with `hb-review` and its key, used via
 `HOMEBRAIN_CLI_ENV=/etc/homebrain/review.env`.
 
 Server Agent Hub rule: allow `homebrain <action>` (the actions listed by `homebrain help`) run as
