@@ -119,5 +119,5 @@ dated the day it was done, linked `occurrence of`), then moves the original's `n
 
 ## Still open
 - Files on the VM disk (default here, `/srv/homebrain/files`) or on Fileshare.
-- Extraction model: Ollama URL and model are settings; which machine runs it is his call.
+- Photo reading model: optional. No local model is running yet (the n8n VM was too slow; the desktop GPU is only planned). Until one is set, photos stay unreviewed and pending, /health shows photo_reading off, and the nightly review describes them. PDF text works without a model.
 - VM size.

@@ -1,10 +1,12 @@
 """Background text extraction for attachments.
 
 PDFs: their text layer via pdftotext (no model needed).
-Photos: a local vision model through Ollama (HOMEBRAIN_OLLAMA_URL + HOMEBRAIN_OLLAMA_MODEL), asked
+Photos: an optional local vision model through Ollama (HOMEBRAIN_OLLAMA_URL + HOMEBRAIN_OLLAMA_MODEL), asked
 for a one-line description and every piece of visible text (part numbers, model plates, receipt
-totals). No cloud model is ever called. With no Ollama configured, photos simply stay pending
-until one is.
+totals). No cloud model is ever called. No model is set up yet, and nothing depends on one: with
+HOMEBRAIN_OLLAMA_* unset, photos keep extraction_status "pending" and review_status "unreviewed",
+/health shows photo_reading "off", and the nightly Claude review (or Chris) describes them. Setting
+a model later reads the backlog.
 
 Writes go through the normal path with actor "extractor", so they're in history like anything
 else. The description is only filled if nobody has written one.

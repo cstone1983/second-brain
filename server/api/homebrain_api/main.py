@@ -102,8 +102,10 @@ def _kind_of(table):
 
 @app.get("/health")
 def health():
-    out = {"ok": False, "version": __version__, "database": "N/A", "problems": [], "migrations": []}
+    out = {"ok": False, "version": __version__, "database": "N/A", "problems": [], "migrations": [],
+           "photo_reading": "off"}
     out["problems"] = settings.problems()
+    out["photo_reading"] = "on" if (settings.ollama_url and settings.ollama_model) else "off"
     st = getattr(app.state, "startup", {}) or {}
     out["migrations"] = st.get("migrations", [])
     if st.get("error"):
