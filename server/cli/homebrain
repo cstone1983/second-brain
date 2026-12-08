@@ -63,6 +63,9 @@ ACTIONS = {
     "import": ("Bulk add from a file: {items: [{kind?, ref?, ...fields}], links?: [{from, to, kind?}]} where from/to are refs. Used for the private seed file.", True),
 }
 
+# Cloudflare (in front of Authentik) turns away the default Python-urllib user agent (error 1010).
+USER_AGENT = "homebrain-cli/1"
+
 KINDS = {"entry": "entries", "person": "people", "asset": "assets", "attachment": "attachments"}
 
 
@@ -157,7 +160,7 @@ def get_token(cfg, force=False):
         form["password"] = cfg["HOMEBRAIN_APP_PASSWORD"]
     body = urllib.parse.urlencode(form).encode()
     req = urllib.request.Request(cfg["HOMEBRAIN_TOKEN_URL"], data=body,
-                                 headers={"content-type": "application/x-www-form-urlencoded"})
+                                 headers={"content-type": "application/x-www-form-urlencoded", "user-agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             tok = json.loads(r.read().decode())
