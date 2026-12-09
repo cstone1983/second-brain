@@ -389,6 +389,25 @@ def attachment_thumb(row_id: str, p: Principal = Depends(need("read"))):
     return _file_response(row_id, "thumb")
 
 
+@app.get("/attachments/{row_id}/preview")
+def attachment_preview(row_id: str, size: int = Query(1024, ge=64, le=2048), p: Principal = Depends(need("read"))):
+    """A resized JPEG of an image attachment, base64 in JSON, made on request from the original.
+    Read-only. Not an image, or it can't be read: preview null and preview_error says why."""
+    from . import files
+    with db.read() as cur:
+        a = store.get(cur, "attachments", row_id)
+    out = {"id": row_id, "preview": None, "preview_error": ""}
+    if not str(a.get("mime_type") or "").startswith("image/"):
+        out["preview_error"] = "not an image"
+        return ok(out)
+    try:
+        out["preview"] = files.make_preview(a.get("file_path") or "", size)
+    except Exception as e:
+        log.warning("preview failed for %s", row_id, exc_info=True)
+        out["preview_error"] = "%s: %s" % (type(e).__name__, e)
+    return ok(out)
+
+
 # --- entries -----------------------------------------------------------------------------------
 
 def list_filters(area, type, status, review_status, property, source, tag, date_from, date_to,

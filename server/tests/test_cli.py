@@ -109,3 +109,67 @@ def test_client_assertion_verifies_with_public_key(tmp_path):
     assert jwt.get_unverified_header(assertion)["kid"] == "hb-claude-test"
     claims = jwt.decode(assertion, k.public_key(), algorithms=["RS256"], options={"verify_aud": False})
     assert claims["sub"] == "hb-claude" and claims["exp"] - claims["iat"] == 300
+
+
+def _photo(size=(3000, 2000), orientation=6):
+    """A noisy JPEG (so it doesn't compress to nothing) with an EXIF rotation."""
+    import io
+    import random
+    from PIL import Image
+    rnd = random.Random(7)
+    img = Image.new("RGB", (300, 200))
+    img.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(300 * 200)])
+    img = img.resize(size)
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    b = io.BytesIO()
+    img.save(b, "JPEG", quality=92, exif=exif)
+    return b.getvalue()
+
+
+def test_cli_get_preview(api_url):
+    import base64
+    import io
+    from PIL import Image
+    code, out = hb(api_url, "add", {"title": "Dryer serial plate", "type": "note", "area": "house"})
+    eid = out["result"]["id"]
+    code, out = hb(api_url, "attach", {"data_base64": base64.b64encode(_photo()).decode(), "filename": "plate.jpg",
+                                       "entry_id": eid})
+    assert code == 0, out
+    aid = out["result"]["attachment"]["id"]
+    code, out = hb(api_url, "attach", {"data_base64": base64.b64encode(b"just notes\n").decode(),
+                                       "filename": "notes.txt", "entry_id": eid})
+    assert code == 0, out
+    tid = out["result"]["attachment"]["id"]
+
+    # without the flag nothing changes
+    code, plain = hb(api_url, "get", {"id": aid, "kind": "attachment"})
+    assert code == 0 and "preview" not in plain["result"]["item"]
+
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment", "preview": True})
+    assert code == 0, out
+    pv = out["result"]["item"]["preview"]
+    assert pv["mime_type"] == "image/jpeg" and (pv["width"], pv["height"]) == (683, 1024)  # EXIF turn applied
+    raw = base64.b64decode(pv["data_base64"])
+    assert Image.open(io.BytesIO(raw)).size == (683, 1024) and len(raw) <= 200 * 1024
+    assert {k: v for k, v in out["result"]["item"].items() if k != "preview"} == plain["result"]["item"]
+
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment", "preview": True, "preview_size": 1600})
+    assert out["result"]["item"]["preview"]["height"] == 1600
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment", "preview": True, "preview_size": 9000})
+    assert out["result"]["item"]["preview"]["height"] == 2048
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment", "preview": True, "preview_size": "big"})
+    assert code == 2
+
+    # an entry: previews for its images only
+    code, out = hb(api_url, "get", {"id": eid, "preview": True})
+    by_id = {a["id"]: a for a in out["result"]["attachments"]}
+    assert by_id[aid]["preview"]["width"] == 683 and "preview" not in by_id[tid]
+
+    # the original gone: the get still works, with the reason
+    from homebrain_api import files
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment"})
+    os.remove(files.full_path(out["result"]["item"]["file_path"]))
+    code, out = hb(api_url, "get", {"id": aid, "kind": "attachment", "preview": True})
+    assert code == 0 and out["result"]["item"]["preview"] is None
+    assert "missing" in out["result"]["item"]["preview_error"]

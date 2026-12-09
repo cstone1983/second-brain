@@ -86,6 +86,38 @@ def photo_taken_at(data):
     return None
 
 
+PREVIEW_DEFAULT = 1024
+PREVIEW_MAX = 2048
+PREVIEW_TARGET_BYTES = 200 * 1024
+
+
+def make_preview(rel, size=PREVIEW_DEFAULT):
+    """A JPEG of the original image, long side at most `size` (capped at PREVIEW_MAX), EXIF
+    orientation applied, quality 80 stepped down toward ~200 KB. Writes nothing. Returns
+    {mime_type, width, height, bytes, data_base64}; raises ValueError if it can't be made."""
+    import base64
+    import io
+    from PIL import Image, ImageOps
+    size = max(64, min(int(size or PREVIEW_DEFAULT), PREVIEW_MAX))
+    src = full_path(rel or "")
+    if not src or not os.path.exists(src):
+        raise ValueError("the original file is missing")
+    with Image.open(src) as img:
+        img.draft("RGB", (size, size))  # JPEG: decode at a reduced scale when it can
+        img = ImageOps.exif_transpose(img)
+        img.thumbnail((size, size))
+        img = img.convert("RGB")
+        data = b""
+        for quality in (80, 72, 64, 56):
+            buf = io.BytesIO()
+            img.save(buf, "JPEG", quality=quality, optimize=True)
+            data = buf.getvalue()
+            if len(data) <= PREVIEW_TARGET_BYTES:
+                break
+        return {"mime_type": "image/jpeg", "width": img.width, "height": img.height, "bytes": len(data),
+                "data_base64": base64.b64encode(data).decode()}
+
+
 def make_thumbnail(rel, mime):
     """512 px JPEG next to the file (thumbs/...). Images via Pillow, PDFs via pdftoppm's first
     page. Returns the thumbnail's relative path, or None."""

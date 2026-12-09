@@ -45,7 +45,7 @@ ACTIONS = {
     "home": ("What needs attention: counts, overdue, due soon, needs_chris, unreviewed. {days?}", False),
     "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, alerts?, tags?, review_status?}. alerts: null = default, \"off\", or [{kind: notify|alarm, days_before, time?: \"HH:MM\"}]. Add {\"kind\": \"person\"|\"asset\"} for people/assets.", True),
     "update": ("Change fields. {id, kind?, ...fields}", True),
-    "get": ("One item with links, attachments and history. {id, kind?}", True),
+    "get": ("One item with links, attachments and history. {id, kind?, include_deleted?, preview?, preview_size?}. preview: true adds \"preview\": {mime_type, width, height, data_base64} to the image attachment (or to each image attachment of an entry, person or asset), a JPEG made from the original, long side preview_size px (default 1024, max 2048; use ~1600 to read small print). Failed previews are null with preview_error. Read-only.", True),
     "search": ("Full-text search over everything. {q, kinds?: [entry, person, asset, attachment], limit?}", True),
     "list": ("List entries. {area?, type?, status?, review_status?, property?, tag?, date_from?, date_to?, order?: updated|date|date_desc|created, limit?, offset?}; {kind: person|asset|attachment} lists those.", False),
     "due": ("Overdue, due soon and upcoming events. {days?}", False),
@@ -240,7 +240,11 @@ def run(action, d, cfg):
         return api(cfg, "PATCH", "/%s/%s" % (t, need_id(d)), d)
     if action == "get":
         t = table(d)
-        return api(cfg, "GET", "/%s/%s" % (t, need_id(d)), query={"include_deleted": "true" if d.get("include_deleted") else None})
+        want, size = preview_options(d)
+        res = api(cfg, "GET", "/%s/%s" % (t, need_id(d)), query={"include_deleted": "true" if d.get("include_deleted") else None})
+        if want:
+            add_previews(cfg, res, t, size)
+        return res
     if action == "search":
         if not d.get("q"):
             fail("q is required")
@@ -327,10 +331,51 @@ def do_import(cfg, d):
     return {"created": made, "errors": errors}
 
 
-def api_soft(cfg, method, path, payload):
+PREVIEW_DEFAULT = 1024
+PREVIEW_MAX = 2048
+
+
+def preview_options(d):
+    """Pops "preview" and "preview_size" from a get request. Size defaults to 1024, capped at 2048."""
+    want = d.pop("preview", False) is True
+    size = d.pop("preview_size", None)
+    if size is None:
+        return want, PREVIEW_DEFAULT
+    if isinstance(size, bool) or not isinstance(size, (int, float)) or size != size:
+        fail("preview_size must be a number of pixels, e.g. 1600 (max %d)" % PREVIEW_MAX)
+    return want, max(64, min(int(size), PREVIEW_MAX))
+
+
+def add_previews(cfg, res, t, size):
+    """Adds "preview" to each image attachment in a get result: the attachment itself, or an
+    entry's (person's, asset's) attachments. Never fails the get: a failed preview is
+    "preview": null with "preview_error". Read-only."""
+    if not isinstance(res, dict):
+        return
+    targets = [res.get("item")] if t == "attachments" else list(res.get("attachments") or [])
+    for a in targets:
+        if not isinstance(a, dict) or not str(a.get("mime_type") or "").startswith("image/"):
+            continue
+        try:
+            r = api_soft(cfg, "GET", "/attachments/%s/preview" % a.get("id"), None, query={"size": size})
+            pv = r.get("preview")
+            if pv:
+                a["preview"] = {k: pv.get(k) for k in ("mime_type", "width", "height", "data_base64")}
+            else:
+                a["preview"] = None
+                a["preview_error"] = r.get("preview_error") or "no preview returned"
+        except Exception as e:
+            a["preview"] = None
+            a["preview_error"] = str(e)[:500]
+
+
+def api_soft(cfg, method, path, payload, query=None):
     """Like api() but raises instead of exiting, so one bad import row doesn't stop the rest."""
     url = cfg["HOMEBRAIN_API_URL"].rstrip("/") + path
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method=method, headers={
+    if query:
+        url += "?" + urllib.parse.urlencode(query)
+    data = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={
         "authorization": "Bearer " + get_token(cfg), "content-type": "application/json",
         "user-agent": USER_AGENT})
     try:
