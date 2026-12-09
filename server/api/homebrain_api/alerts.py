@@ -1,0 +1,68 @@
+"""Phone alerts. Each entry carries its own alert rules (see fields._alerts); this turns them into
+the dated notifications and alarms the phone schedules for itself, so they fire with no connection."""
+import datetime as dt
+
+DEFAULT_TYPES = ("task", "maintenance", "agreement", "event")
+
+
+def target_date(e):
+    """The day an entry's alerts count back from: its next due date, else its date."""
+    for k in ("next_due", "date", "date_from"):
+        v = e.get(k)
+        if v:
+            return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v)[:10])
+    return None
+
+
+def rules(e):
+    """The entry's alert rules. No rules set: a notification at the lead time and one on the day,
+    for tasks, maintenance, agreements and events."""
+    r = e.get("alerts")
+    if r is not None:
+        return list(r)
+    if e.get("type") not in DEFAULT_TYPES:
+        return []
+    lead = int(e.get("lead_days") or 0)
+    out = [{"kind": "notify", "days_before": 0, "time": None}]
+    if lead > 0:
+        out.insert(0, {"kind": "notify", "days_before": lead, "time": None})
+    return out
+
+
+def _time(s, default):
+    try:
+        h, m = str(s or default).split(":")[:2]
+        return dt.time(int(h), int(m))
+    except (ValueError, TypeError):
+        return dt.time(8, 0)
+
+
+def upcoming(entries, now, days, default_time="08:00"):
+    """Alerts due between `now` (an aware datetime in the home time zone) and `days` later, soonest
+    first. Each has a stable key so the phone can tell a moved alert from a new one."""
+    out = []
+    end = now + dt.timedelta(days=days)
+    for e in entries:
+        if e.get("deleted_at") or e.get("status") != "open":
+            continue
+        target = target_date(e)
+        if target is None:
+            continue
+        for r in rules(e):
+            day = target - dt.timedelta(days=int(r.get("days_before") or 0))
+            at = dt.datetime.combine(day, _time(r.get("time"), default_time), tzinfo=now.tzinfo)
+            if not (now <= at < end):
+                continue
+            out.append({
+                "key": "%s|%s|%s|%s|%s" % (e["id"], r.get("kind"), r.get("days_before") or 0, r.get("time") or "", target),
+                "entry_id": str(e["id"]),
+                "title": e.get("title") or (e.get("body") or "")[:80] or "Home Brain item",
+                "property": e.get("property"),
+                "type": e.get("type"),
+                "kind": r.get("kind") or "notify",
+                "at": at.isoformat(),
+                "target": target.isoformat(),
+                "days_before": int(r.get("days_before") or 0),
+            })
+    out.sort(key=lambda a: (a["at"], a["title"]))
+    return out

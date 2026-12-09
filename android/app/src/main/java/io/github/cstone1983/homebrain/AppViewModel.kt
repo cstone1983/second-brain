@@ -49,6 +49,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val sender = Sender(api, outbox)
     private val cache = Cache(File(app.filesDir, "cache"))
     private val flushLock = Mutex()
+    val alerts = AlertScheduler(app)
 
     var configured by mutableStateOf(prefs.configured)
         private set
@@ -214,6 +215,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() {
+        alerts.clear()
+        AlertWorker.cancel(getApplication())
         auth.signOut()
         cache.clear()
         images.evictAll()
@@ -241,9 +244,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onResume() {
         if (!configured || !signedIn) return
+        AlertWorker.schedule(getApplication())
         viewModelScope.launch {
             flush()
             refreshHome()
+            syncAlerts()
             if (me.isEmpty()) try {
                 me = api.get("/me").s("username")
             } catch (e: Exception) {
@@ -325,6 +330,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             onOk(r)
             if (done.isNotEmpty()) say(done)
             refreshHome()
+            syncAlerts()
         } catch (e: SignInRequired) {
             signedIn = false
         } catch (e: Exception) {
@@ -338,6 +344,44 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             say(if (next.isNotEmpty()) "Done. Next one is due ${Dates.show(next)}" else "Marked done")
             onOk(r)
         }) { api.post("/entries/$id/done") }
+
+    // --- alerts -----------------------------------------------------------------------------------
+
+    /** Counts the alerts set on the phone, for Settings. */
+    var alertCount by mutableStateOf(alerts.scheduled.size)
+        private set
+
+    /** Fetches the alert list and sets it on the phone. [report] says how it went. */
+    fun syncAlerts(report: Boolean = false) = viewModelScope.launch {
+        try {
+            val n = refreshAlerts(getApplication(), api)
+            alertCount = n
+            if (report) say(if (n == 1) "1 alert set for the next 45 days" else "$n alerts set for the next 45 days")
+        } catch (e: SignInRequired) {
+            signedIn = false
+        } catch (e: Exception) {
+            if (report) say("Couldn't get the alerts: " + (e.message ?: "no connection") + ". The ones already set still ring.")
+        }
+    }
+
+    /** Rings a test alarm (or notification) [seconds] from now, so the sound and lock screen can be checked. */
+    fun testAlert(kind: String, seconds: Int = 10) {
+        val a = PhoneAlert(
+            key = "test|$kind|" + System.currentTimeMillis(), entryId = TEST_ENTRY,
+            title = if (kind == PhoneAlert.KIND_ALARM) "Test alarm" else "Test notification",
+            place = "", kind = kind, atMillis = System.currentTimeMillis() + seconds * 1000L, target = "", daysBefore = 0,
+        )
+        alerts.set(a)
+        say("It goes off in $seconds seconds")
+    }
+
+    /** From a notification: shows that item. */
+    fun openEntry(id: String) {
+        if (id.isEmpty() || id == TEST_ENTRY) return
+        stack.clear()
+        tab = Tab.HOME
+        open(Screen.Item("entries", id))
+    }
 
     // --- capture ----------------------------------------------------------------------------------
 
@@ -451,6 +495,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        const val TEST_ENTRY = "test"
+
         fun decode(bytes: ByteArray, maxSide: Int): Bitmap? {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)

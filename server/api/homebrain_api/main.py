@@ -16,7 +16,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import __version__, db, discovery, messages, store
+from . import __version__, alerts, db, discovery, messages, store
 from .auth import Principal, need, principal
 from .config import settings
 from .fields import Invalid, LINK_TYPES, TABLE_OF
@@ -188,6 +188,28 @@ def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read")
 
 
 # --- reminders (n8n fetches these and sends the text on Telegram) -------------------------------
+
+@app.get("/alerts")
+def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(need("read"))):
+    """Notifications and alarms for the phone to schedule itself, soonest first."""
+    out = {"default_time": settings.alert_time, "timezone": settings.timezone, "days": days,
+           "alerts": [], "errors": []}
+    try:
+        try:
+            tz = zoneinfo.ZoneInfo(settings.timezone)
+        except Exception:
+            tz = dt.timezone.utc
+        now = dt.datetime.now(tz).replace(second=0, microsecond=0)
+        with db.read() as cur:
+            cur.execute("""SELECT * FROM entries WHERE deleted_at IS NULL AND status = 'open'
+                            AND COALESCE(next_due, date, date_from) >= %s::date""", (now.date(),))
+            rows = [store._row(r) for r in cur.fetchall()]
+        out["alerts"] = alerts.upcoming(rows, now, days, settings.alert_time)
+    except Exception:
+        log.exception("alerts failed")
+        out["errors"].append(traceback.format_exc())
+    return ok(out)
+
 
 @app.get("/reminders/daily")
 def reminders_daily(p: Principal = Depends(need("read"))):

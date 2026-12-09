@@ -35,4 +35,21 @@ class DatesTest {
         assertEquals("assets", collectionOf("asset"))
         assertEquals("attachments", collectionOf("attachment"))
     }
+
+    @Test
+    fun times() {
+        assertEquals("17:15", Dates.parseTime("5:15 pm"))
+        assertEquals("17:15", Dates.parseTime("17:15"))
+        assertEquals("07:00", Dates.parseTime("7am"))
+        assertEquals("07:30", Dates.parseTime("0730"))
+        assertEquals("00:05", Dates.parseTime("12:05 AM"))
+        assertEquals("12:00", Dates.parseTime("12 p.m."))
+        assertNull(Dates.parseTime("25:00"))
+        assertNull(Dates.parseTime("13pm"))
+        assertNull(Dates.parseTime("soon"))
+        assertNull(Dates.parseTime(""))
+        assertEquals("5:15 PM", Dates.clock("17:15"))
+        assertEquals("12:00 AM", Dates.clock("00:00"))
+        assertEquals("12:30 PM", Dates.clock("12:30"))
+    }
 }

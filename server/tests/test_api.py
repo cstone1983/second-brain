@@ -9,7 +9,10 @@ from conftest import DB, KEY, token
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200, r.text
-    assert r.json()["database"] == "001_schema.sql"
+    import glob
+    import os
+    latest = sorted(glob.glob(os.path.join(os.path.dirname(__file__), "..", "db", "migrations", "*.sql")))[-1]
+    assert r.json()["database"] == os.path.basename(latest)
 
 
 def test_sign_in_rules(client):

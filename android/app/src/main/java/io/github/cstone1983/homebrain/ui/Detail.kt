@@ -146,6 +146,7 @@ private fun ItemBody(vm: AppViewModel, screen: Screen.Item, data: JSONObject, on
                     .clickable { openAttachment(item) }, contentScale = ContentScale.Fit)
         }
         if (kind == "entries") item { EntryFacts(item) }
+        if (kind == "entries" && item.s("deleted_at").isEmpty()) item { AlertsSection(vm, item, onChanged) }
         for ((key, label) in FIELDS[kind] ?: emptyList()) {
             val v = item.s(key)
             if (v.isNotEmpty()) item(key = "f$key") { Fact(label, if (key.endsWith("_at") || key.endsWith("date") || key == "warranty_end") Dates.show(v) else v) }

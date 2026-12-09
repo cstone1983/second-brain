@@ -43,4 +43,30 @@ object Dates {
     } catch (e: Exception) {
         s.take(16).replace('T', ' ')
     }
+
+    /** "17:15" -> "5:15 PM". */
+    fun clock(hhmm: String): String {
+        val t = parseTime(hhmm) ?: return hhmm
+        val (h, m) = t.split(":").map { it.toInt() }
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return "%d:%02d %s".format(Locale.US, h12, m, if (h < 12) "AM" else "PM")
+    }
+
+    /** What someone types for a time ("5:15 pm", "17:15", "7am", "0730") as "HH:MM", or null. */
+    fun parseTime(input: String): String? {
+        val s = input.trim().lowercase(Locale.US).replace(".", "").replace(" ", "")
+        if (s.isEmpty()) return null
+        val m = Regex("^(\\d{1,2})(?::?(\\d{2}))?(am|pm|a|p)?$").matchEntire(s) ?: return null
+        var h = m.groupValues[1].toInt()
+        val min = m.groupValues[2].ifEmpty { "0" }.toInt()
+        val ap = m.groupValues[3]
+        if (min > 59) return null
+        if (ap.isNotEmpty()) {
+            if (h !in 1..12) return null
+            if (ap.startsWith("p") && h != 12) h += 12
+            if (ap.startsWith("a") && h == 12) h = 0
+        }
+        if (h > 23) return null
+        return "%02d:%02d".format(Locale.US, h, min)
+    }
 }

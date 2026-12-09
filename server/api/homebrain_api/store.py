@@ -56,6 +56,7 @@ def create(cur, table, data, actor, defaults=None):
     if values.get("date_from") and values.get("date_to") and values["date_from"] > values["date_to"]:
         raise Invalid("date_from is after date_to")
     values["field_sources"] = Jsonb({k: actor for k in values if k not in fields.REVIEW_FIELDS and k != "id"})
+    values = _wrap_json(values)
     cols = list(values)
     q = sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING *").format(
         _ident(table),
@@ -96,11 +97,18 @@ def update(cur, table, row_id, data, actor):
     sets = [sql.SQL("{} = %s").format(sql.Identifier(c)) for c in real_cols]
     sets.append(sql.SQL("field_sources = %s"))
     q = sql.SQL("UPDATE {} SET {} WHERE id = %s RETURNING *").format(_ident(table), sql.SQL(", ").join(sets))
+    real = _wrap_json(real)
     cur.execute(q, [real[c] for c in real_cols] + [Jsonb(sources), row_id])
     return _row(cur.fetchone())
 
 
+def _wrap_json(values):
+    return {k: (Jsonb(v) if k in fields.JSON_FIELDS and v is not None else v) for k, v in values.items()}
+
+
 def _differs(old, new):
+    if isinstance(old, (list, dict)) or isinstance(new, (list, dict)):
+        return old != new
     if isinstance(old, (dt.date, dt.datetime)) and isinstance(new, (dt.date, dt.datetime)):
         return old != new
     if old is None or new is None:

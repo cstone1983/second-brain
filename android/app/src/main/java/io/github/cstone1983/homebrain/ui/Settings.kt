@@ -70,6 +70,8 @@ fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
+        if (vm.signedIn) AlertSettings(vm)
+
         SectionHeader("Account")
         if (vm.signedIn) {
             Note(if (vm.me.isNotEmpty()) "Signed in as ${vm.me}" else "Signed in")

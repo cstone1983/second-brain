@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.openid.appauth.AuthState
 import net.openid.appauth.AuthorizationException
 import net.openid.appauth.AuthorizationRequest
@@ -25,6 +27,7 @@ class SignInRequired(message: String) : IOException(message)
 class AuthManager(context: Context, private val prefs: Prefs) {
     private val service = AuthorizationService(context.applicationContext)
     private var state: AuthState = load()
+    private var loadedBlob: String? = prefs.authBlob
 
     val signedIn: Boolean get() = state.isAuthorized
 
@@ -38,7 +41,19 @@ class AuthManager(context: Context, private val prefs: Prefs) {
     }
 
     private fun save() {
-        prefs.authBlob = SecureStore.encrypt(state.jsonSerializeString())
+        val blob = SecureStore.encrypt(state.jsonSerializeString())
+        prefs.authBlob = blob
+        loadedBlob = blob
+    }
+
+    /** The app and the background alert refresh each have an AuthManager; if the other one
+     *  refreshed the tokens since, start from its copy so a used refresh token isn't sent again. */
+    private fun reloadIfChanged() {
+        val blob = prefs.authBlob
+        if (blob != loadedBlob) {
+            state = load()
+            loadedBlob = blob
+        }
     }
 
     suspend fun signInIntent(): Intent {
@@ -72,9 +87,10 @@ class AuthManager(context: Context, private val prefs: Prefs) {
     }
 
     /** A fresh access token, refreshing it first if it has expired. */
-    suspend fun token(): String {
+    suspend fun token(): String = refreshLock.withLock {
+        reloadIfChanged()
         if (!state.isAuthorized) throw SignInRequired("Please sign in")
-        return suspendCancellableCoroutine { cont ->
+        suspendCancellableCoroutine { cont ->
             state.performActionWithFreshTokens(service) { access, _, ex ->
                 if (access != null) {
                     save()
@@ -93,11 +109,14 @@ class AuthManager(context: Context, private val prefs: Prefs) {
     fun signOut() {
         state = AuthState()
         prefs.authBlob = null
+        loadedBlob = null
     }
 
     fun dispose() = service.dispose()
 
     companion object {
+        /** One token refresh at a time across the whole app. */
+        private val refreshLock = Mutex()
         const val REDIRECT = "io.github.cstone1983.homebrain:/oauth2redirect"
         const val SCOPES = "openid profile email offline_access"
     }

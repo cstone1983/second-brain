@@ -102,6 +102,52 @@ def _recurrence(v, field):
     return s
 
 
+ALERT_KINDS = ("notify", "alarm")
+TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+def _alerts(v, field):
+    """None = the default alerts; [] = none; else up to 10 of
+    {"kind": "notify"|"alarm", "days_before": 0..3650, "time": "HH:MM" or null (the default time)}."""
+    if v is None:
+        return None
+    if isinstance(v, str) and v.strip().lower() in ("off", "none"):
+        return []
+    if isinstance(v, str) and v.strip().lower() == "default":
+        return None
+    if not isinstance(v, (list, tuple)):
+        raise Invalid('%s must be a list like [{"kind": "alarm", "days_before": 0, "time": "17:15"}], '
+                      '[] for none, or null for the default' % field)
+    if len(v) > 10:
+        raise Invalid("%s can have at most 10 alerts" % field)
+    out = []
+    for a in v:
+        if not isinstance(a, dict):
+            raise Invalid("each of %s must be an object" % field)
+        extra = sorted(set(a) - {"kind", "days_before", "time"})
+        if extra:
+            raise Invalid("unknown alert field(s): %s; allowed: kind, days_before, time" % ", ".join(extra))
+        kind = str(a.get("kind") or "notify").strip().lower()
+        if kind not in ALERT_KINDS:
+            raise Invalid("alert kind must be notify or alarm")
+        days = _int_range(0, 3650)(a.get("days_before", 0), "days_before") or 0
+        t = a.get("time")
+        if t in (None, ""):
+            t = None
+        else:
+            t = str(t).strip()
+            if len(t) == 4 and t[1] == ":":
+                t = "0" + t
+            if len(t) == 8 and t.endswith(":00"):
+                t = t[:5]
+            if not TIME_RE.match(t):
+                raise Invalid('alert time must look like "07:30" or "17:15"')
+        item = {"kind": kind, "days_before": days, "time": t}
+        if item not in out:
+            out.append(item)
+    return out
+
+
 def tags_of(v, field="tags"):
     if v is None:
         return []
@@ -149,6 +195,7 @@ ENTRY = {
     "review_status": _enum(REVIEW),
     "review_question": lambda v, f: _text(v, f, 2000),
     "tags": lambda v, f: tags_of(v, f),
+    "alerts": _alerts,
 }
 
 PERSON = {
@@ -192,6 +239,9 @@ SPECS = {"entries": ENTRY, "people": PERSON, "assets": ASSET, "attachments": ATT
 
 # Fields that never need a "who set it" record: the review job may always change these.
 REVIEW_FIELDS = {"review_status", "review_question"}
+
+# Stored as jsonb, so the store wraps them before writing.
+JSON_FIELDS = {"alerts"}
 
 
 def clean(table, data, partial):

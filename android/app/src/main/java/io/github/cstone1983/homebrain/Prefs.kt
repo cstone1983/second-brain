@@ -23,6 +23,10 @@ class Prefs(context: Context) {
         get() = p.getString("layout", LAYOUT_TODAY) ?: LAYOUT_TODAY
         set(v) = p.edit().putString("layout", if (v in LAYOUTS) v else LAYOUT_TODAY).apply()
 
+    var askedNotifications: Boolean
+        get() = p.getBoolean("asked_notifications", false)
+        set(v) = p.edit().putBoolean("asked_notifications", v).apply()
+
     var authBlob: String?
         get() = p.getString("auth", null)
         set(v) = p.edit().apply { if (v == null) remove("auth") else putString("auth", v) }.apply()

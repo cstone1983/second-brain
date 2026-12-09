@@ -63,7 +63,8 @@ def test_weekly_digest():
 
 
 def test_endpoints(chris, n8n):
-    today = dt.date.today()
+    from homebrain_api.main import today as home_today
+    today = home_today()
     over = chris.post("/entries", {"title": "Reminder test overdue", "type": "task",
                                    "next_due": (today - dt.timedelta(days=3)).isoformat()}).json()
     r = n8n.get("/reminders/daily")

@@ -108,6 +108,15 @@ Marking a recurring entry done records the completed occurrence as its own entry
 dated the day it was done, linked `occurrence of`), then moves the original's `next_due` forward by
 `recurrence` from the done date. The maintenance log is the list of occurrences.
 
+### Alerts on the phone
+Each entry has an `alerts` list. Left empty (null) it gets the default: a notification `lead_days`
+before the date and one on the day, for tasks, maintenance, agreements and events. `[]` turns them
+off. Otherwise it holds up to 10 rules `{kind: notify|alarm, days_before, time}`; a rule without a
+time uses `HOMEBRAIN_ALERT_TIME` (08:00). The date is `next_due`, else `date`, else `date_from`.
+`GET /alerts?days=30` lists what is coming. The app schedules them itself with Android's alarm
+manager, so they fire without a connection: a notification, or for an alarm a ringing full-screen
+alarm with Stop and Snooze. It refreshes every few hours, after edits and after a restart.
+
 ## Phases (as revised)
 
 1. Schema, history trigger, soft deletes, API core with Authentik tokens, `homebrain` CLI, compose

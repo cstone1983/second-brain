@@ -43,7 +43,7 @@ import urllib.request
 ACTIONS = {
     # action: (help, needs stdin)
     "home": ("What needs attention: counts, overdue, due soon, needs_chris, unreviewed. {days?}", False),
-    "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, tags?, review_status?}. Add {\"kind\": \"person\"|\"asset\"} for people/assets.", True),
+    "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, alerts?, tags?, review_status?}. alerts: null = default, \"off\", or [{kind: notify|alarm, days_before, time?: \"HH:MM\"}]. Add {\"kind\": \"person\"|\"asset\"} for people/assets.", True),
     "update": ("Change fields. {id, kind?, ...fields}", True),
     "get": ("One item with links, attachments and history. {id, kind?}", True),
     "search": ("Full-text search over everything. {q, kinds?: [entry, person, asset, attachment], limit?}", True),

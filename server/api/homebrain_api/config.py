@@ -44,6 +44,7 @@ class Settings:
         self.actors = parse_actor_map(_env("HOMEBRAIN_ACTORS", ""))
         self.notify_webhook = _env("HOMEBRAIN_NOTIFY_WEBHOOK", "")
         self.notify_secret = _env("HOMEBRAIN_NOTIFY_SECRET", "")
+        self.alert_time = _env("HOMEBRAIN_ALERT_TIME", "") or "08:00"
         self.ollama_url = _env("HOMEBRAIN_OLLAMA_URL", "")
         self.ollama_model = _env("HOMEBRAIN_OLLAMA_MODEL", "")
         self.extract_interval_s = _int("HOMEBRAIN_EXTRACT_INTERVAL_S", 60)
