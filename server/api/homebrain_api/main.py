@@ -190,6 +190,12 @@ def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read")
 
 # --- reminders (n8n fetches these and sends the text on Telegram) -------------------------------
 
+@app.get("/tasks")
+def tasks(done_days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read"))):
+    with db.read() as cur:
+        return ok(store.tasks(cur, done_days))
+
+
 @app.get("/alerts")
 def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(need("read"))):
     """Notifications and alarms for the phone to schedule itself, soonest first, plus the saved
@@ -548,6 +554,12 @@ def done(row_id: str, data: dict = Body(default={}), p: Principal = Depends(need
     on = _date(data.get("done_on"), "done_on") or today()
     with db.tx(p.actor) as cur:
         return ok(store.mark_done(cur, row_id, p.actor, on, note=str(data.get("note") or "")))
+
+
+@app.post("/entries/{row_id}/undone")
+def undone(row_id: str, p: Principal = Depends(need("done"))):
+    with db.tx(p.actor) as cur:
+        return ok(store.undo_done(cur, row_id, p.actor))
 
 
 @app.get("/{kind}")

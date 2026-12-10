@@ -290,6 +290,43 @@ def due(cur, today, days):
     return out
 
 
+TASK_TYPES = ("task", "maintenance", "agreement")
+
+
+def tasks(cur, done_days=14, limit=500):
+    """The Tasks tab: open to-dos by due date (no date last), and what was done lately. Each row
+    has due_on, and place_rules naming the saved places its arrive/leave reminders use. A done
+    occurrence of a recurring item carries occurrence_of, the item to reopen for an undo."""
+    cur.execute("SELECT id, name FROM places WHERE deleted_at IS NULL")
+    names = {str(r["id"]): r["name"] for r in cur.fetchall()}
+
+    def places_of(row):
+        out = []
+        for rule in row.get("alerts") or []:
+            if isinstance(rule, dict) and rule.get("when") in ("arrive", "leave"):
+                n = names.get(str(rule.get("place")))
+                if n:
+                    out.append({"when": rule["when"], "kind": rule.get("kind"), "place": str(rule.get("place")), "name": n})
+        return out
+
+    cur.execute(f"""
+      SELECT *, {DUE_EXPR} AS due_on FROM entries
+       WHERE deleted_at IS NULL AND status = 'open' AND (type = ANY(%s) OR next_due IS NOT NULL)
+       ORDER BY {DUE_EXPR} ASC NULLS LAST, created_at DESC LIMIT %s""", (list(TASK_TYPES), limit))
+    open_rows = [_row(r) for r in cur.fetchall()]
+    cur.execute("""
+      SELECT e.*, (SELECT l.to_id FROM links l WHERE l.from_type = 'entry' AND l.from_id = e.id
+                     AND l.kind = 'occurrence of' AND l.deleted_at IS NULL LIMIT 1) AS occurrence_of
+        FROM entries e
+       WHERE e.deleted_at IS NULL AND e.status = 'done' AND e.type = ANY(%s)
+         AND e.done_at >= now() - make_interval(days => %s)
+       ORDER BY e.done_at DESC LIMIT 50""", (list(TASK_TYPES), int(done_days)))
+    done_rows = [_row(r) for r in cur.fetchall()]
+    for r in open_rows + done_rows:
+        r["place_rules"] = places_of(r)
+    return {"open": open_rows, "done": done_rows}
+
+
 def added_since(cur, since, limit=50):
     """Live entries created since `since` (a datetime), newest first."""
     cur.execute("""SELECT * FROM entries WHERE deleted_at IS NULL AND created_at >= %s
@@ -333,6 +370,38 @@ def mark_done(cur, entry_id, actor, done_on, note=""):
             body = (body + "\n\n" if body else "") + "Done %s: %s" % (done_on.isoformat(), note)
             result["entry"] = update(cur, "entries", e["id"], {"body": body}, actor)
     return result
+
+
+def undo_done(cur, entry_id, actor):
+    """Takes back the last "mark done". Non-recurring: back to open, done_at cleared.
+    Recurring: the newest live occurrence recorded for it is removed and next_due goes back to
+    what it was before that done (read from history)."""
+    e = get(cur, "entries", entry_id)
+    if e.get("status") == "done":
+        cur.execute("UPDATE entries SET status = 'open', done_at = NULL WHERE id = %s RETURNING *", (e["id"],))
+        return {"entry": _row(cur.fetchone()), "occurrence": None}
+    if not e.get("recurrence"):
+        raise Conflict("entry is %s, not done" % e.get("status"))
+    cur.execute("""
+      SELECT o.id AS occ_id, l.id AS link_id FROM links l JOIN entries o ON o.id = l.from_id
+       WHERE l.to_type = 'entry' AND l.to_id = %s AND l.from_type = 'entry' AND l.kind = 'occurrence of'
+         AND l.deleted_at IS NULL AND o.deleted_at IS NULL
+       ORDER BY o.created_at DESC LIMIT 1""", (e["id"],))
+    occ = cur.fetchone()
+    if not occ:
+        raise Conflict("no done occurrence to take back")
+    cur.execute("""
+      SELECT old_value FROM history
+       WHERE table_name = 'entries' AND row_id = %s AND action = 'update'
+         AND (old_value->'next_due') IS DISTINCT FROM (new_value->'next_due')
+       ORDER BY id DESC LIMIT 1""", (e["id"],))
+    h = cur.fetchone()
+    unlink(cur, occ["link_id"])
+    soft_delete(cur, "entries", occ["occ_id"])
+    entry = e
+    if h and isinstance(h.get("old_value"), dict):
+        entry = update(cur, "entries", e["id"], {"next_due": h["old_value"].get("next_due")}, actor)
+    return {"entry": entry, "occurrence": str(occ["occ_id"])}
 
 
 # --- links -------------------------------------------------------------------------------------
