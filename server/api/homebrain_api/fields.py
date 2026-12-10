@@ -103,12 +103,14 @@ def _recurrence(v, field):
 
 
 ALERT_KINDS = ("notify", "alarm")
+PLACE_WHEN = ("arrive", "leave")
 TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
 def _alerts(v, field):
-    """None = the default alerts; [] = none; else up to 10 of
-    {"kind": "notify"|"alarm", "days_before": 0..3650, "time": "HH:MM" or null (the default time)}."""
+    """None = the default alerts; [] = none; else up to 10 rules. A rule is timed,
+    {"kind": "notify"|"alarm", "days_before": 0..3650, "time": "HH:MM" or null (the default time)},
+    or tied to a saved place, {"kind": "notify"|"alarm", "when": "arrive"|"leave", "place": place id}."""
     if v is None:
         return None
     if isinstance(v, str) and v.strip().lower() in ("off", "none"):
@@ -116,36 +118,62 @@ def _alerts(v, field):
     if isinstance(v, str) and v.strip().lower() == "default":
         return None
     if not isinstance(v, (list, tuple)):
-        raise Invalid('%s must be a list like [{"kind": "alarm", "days_before": 0, "time": "17:15"}], '
-                      '[] for none, or null for the default' % field)
+        raise Invalid('%s must be a list like [{"kind": "alarm", "days_before": 0, "time": "17:15"}] or '
+                      '[{"kind": "notify", "when": "arrive", "place": "<place id>"}], [] for none, '
+                      'or null for the default' % field)
     if len(v) > 10:
         raise Invalid("%s can have at most 10 alerts" % field)
     out = []
     for a in v:
         if not isinstance(a, dict):
             raise Invalid("each of %s must be an object" % field)
-        extra = sorted(set(a) - {"kind", "days_before", "time"})
+        extra = sorted(set(a) - {"kind", "days_before", "time", "when", "place"})
         if extra:
-            raise Invalid("unknown alert field(s): %s; allowed: kind, days_before, time" % ", ".join(extra))
+            raise Invalid("unknown alert field(s): %s; allowed: kind, days_before, time, when, place" % ", ".join(extra))
         kind = str(a.get("kind") or "notify").strip().lower()
         if kind not in ALERT_KINDS:
             raise Invalid("alert kind must be notify or alarm")
-        days = _int_range(0, 3650)(a.get("days_before", 0), "days_before") or 0
-        t = a.get("time")
-        if t in (None, ""):
-            t = None
+        if "when" in a or "place" in a:
+            when = str(a.get("when") or "").strip().lower()
+            if when not in PLACE_WHEN:
+                raise Invalid("a place alert's when must be arrive or leave")
+            place = _uuid(a.get("place"), "place")
+            if not place:
+                raise Invalid("a place alert needs the place's id")
+            if a.get("days_before") not in (None, 0, "") or a.get("time") not in (None, ""):
+                raise Invalid("a place alert has no days_before or time")
+            item = {"kind": kind, "when": when, "place": place}
         else:
-            t = str(t).strip()
-            if len(t) == 4 and t[1] == ":":
-                t = "0" + t
-            if len(t) == 8 and t.endswith(":00"):
-                t = t[:5]
-            if not TIME_RE.match(t):
-                raise Invalid('alert time must look like "07:30" or "17:15"')
-        item = {"kind": kind, "days_before": days, "time": t}
+            days = _int_range(0, 3650)(a.get("days_before", 0), "days_before") or 0
+            t = a.get("time")
+            if t in (None, ""):
+                t = None
+            else:
+                t = str(t).strip()
+                if len(t) == 4 and t[1] == ":":
+                    t = "0" + t
+                if len(t) == 8 and t.endswith(":00"):
+                    t = t[:5]
+                if not TIME_RE.match(t):
+                    raise Invalid('alert time must look like "07:30" or "17:15"')
+            item = {"kind": kind, "days_before": days, "time": t}
         if item not in out:
             out.append(item)
     return out
+
+
+def _float_range(lo, hi):
+    def check(v, field):
+        if v is None or v == "":
+            return None
+        try:
+            n = float(v)
+        except (TypeError, ValueError):
+            raise Invalid("%s must be a number" % field)
+        if n != n or n < lo or n > hi:
+            raise Invalid("%s must be between %s and %s" % (field, lo, hi))
+        return n
+    return check
 
 
 def tags_of(v, field="tags"):
@@ -235,7 +263,19 @@ ATTACHMENT = {
     "review_question": lambda v, f: _text(v, f, 2000),
 }
 
-SPECS = {"entries": ENTRY, "people": PERSON, "assets": ASSET, "attachments": ATTACHMENT}
+PLACE = {
+    "name": _required_text,
+    "address": lambda v, f: _text(v, f, 500),
+    "latitude": _float_range(-90, 90),
+    "longitude": _float_range(-180, 180),
+    "radius_m": _int_range(100, 2000),
+    "notes": lambda v, f: _text(v, f, 100000),
+}
+
+SPECS = {"entries": ENTRY, "people": PERSON, "assets": ASSET, "attachments": ATTACHMENT, "places": PLACE}
+
+# Needed when a row is made, beyond the required text fields.
+REQUIRED = {"places": ("latitude", "longitude")}
 
 # Fields that never need a "who set it" record: the review job may always change these.
 REVIEW_FIELDS = {"review_status", "review_question"}
@@ -259,6 +299,9 @@ def clean(table, data, partial):
     if not partial:
         for k, check in spec.items():
             if check in (_required_text,) and k not in out:
+                raise Invalid("%s is required" % k)
+        for k in REQUIRED.get(table, ()):
+            if out.get(k) is None:
                 raise Invalid("%s is required" % k)
     return out
 

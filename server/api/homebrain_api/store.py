@@ -55,6 +55,8 @@ def create(cur, table, data, actor, defaults=None):
         raise Invalid("an entry needs a title or a body")
     if values.get("date_from") and values.get("date_to") and values["date_from"] > values["date_to"]:
         raise Invalid("date_from is after date_to")
+    if table == "entries":
+        _check_alert_places(cur, values.get("alerts"))
     values["field_sources"] = Jsonb({k: actor for k in values if k not in fields.REVIEW_FIELDS and k != "id"})
     values = _wrap_json(values)
     cols = list(values)
@@ -90,6 +92,8 @@ def update(cur, table, row_id, data, actor):
             raise Invalid("date_from is after date_to")
     if not real:
         return current
+    if table == "entries" and "alerts" in real:
+        _check_alert_places(cur, real.get("alerts"))
     for k in real:
         if k not in fields.REVIEW_FIELDS:
             sources[k] = actor
@@ -100,6 +104,18 @@ def update(cur, table, row_id, data, actor):
     real = _wrap_json(real)
     cur.execute(q, [real[c] for c in real_cols] + [Jsonb(sources), row_id])
     return _row(cur.fetchone())
+
+
+def _check_alert_places(cur, rules):
+    """Place alerts must point at a saved place that hasn't been deleted."""
+    ids = sorted({a["place"] for a in (rules or []) if isinstance(a, dict) and a.get("place")})
+    if not ids:
+        return
+    cur.execute("SELECT id::text AS id FROM places WHERE id = ANY(%s::uuid[]) AND deleted_at IS NULL", (ids,))
+    found = {r["id"] for r in cur.fetchall()}
+    missing = [i for i in ids if i not in found]
+    if missing:
+        raise Invalid("no saved place with id %s; add it in Settings > Places first" % ", ".join(missing))
 
 
 def _wrap_json(values):
@@ -510,10 +526,10 @@ def sync(cur, since, limit=1000):
     cur.execute("SELECT now() AS t")
     server_time = (cur.fetchone() or {}).get("t")
     out = {"server_time": server_time, "entries": [], "people": [], "assets": [], "attachments": [], "links": [],
-           "more": False}
+           "places": [], "more": False}
     since_ts = fields._ts(since, "since") if since else dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
     lim = max(1, min(int(limit or 1000), 5000))
-    for table in ("entries", "people", "assets", "attachments", "links"):
+    for table in ("entries", "people", "assets", "attachments", "links", "places"):
         cur.execute(sql.SQL("SELECT * FROM {} WHERE updated_at > %s AND updated_at <= %s ORDER BY updated_at LIMIT %s")
                     .format(sql.Identifier(table)), (since_ts, server_time, lim + 1))
         rows = [_row(r) for r in cur.fetchall()]

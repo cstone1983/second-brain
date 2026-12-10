@@ -49,6 +49,8 @@ def upcoming(entries, now, days, default_time="08:00"):
         if target is None:
             continue
         for r in rules(e):
+            if r.get("when"):
+                continue  # place alerts: the phone fires these itself, see place_rules
             day = target - dt.timedelta(days=int(r.get("days_before") or 0))
             at = dt.datetime.combine(day, _time(r.get("time"), default_time), tzinfo=now.tzinfo)
             if not (now <= at < end):
@@ -66,3 +68,41 @@ def upcoming(entries, now, days, default_time="08:00"):
             })
     out.sort(key=lambda a: (a["at"], a["title"]))
     return out
+
+
+def place_rules(entries, places):
+    """Arrive and leave alerts for the phone's geofences. Each fires the next time the phone gets
+    to (or leaves) the place on or after the item's date ("from"), or any time when the item has
+    no date. Rules for a deleted place are dropped."""
+    live = {str(p["id"]): p for p in places if not p.get("deleted_at")}
+    out = []
+    for e in entries:
+        if e.get("deleted_at") or e.get("status") != "open":
+            continue
+        target = target_date(e)
+        for r in rules(e):
+            if not r.get("when"):
+                continue
+            place = live.get(str(r.get("place")))
+            if not place:
+                continue
+            out.append({
+                "key": "%s|%s|%s|%s|%s" % (e["id"], r.get("kind"), r["when"], place["id"], target or ""),
+                "entry_id": str(e["id"]),
+                "title": e.get("title") or (e.get("body") or "")[:80] or "Home Brain item",
+                "type": e.get("type"),
+                "kind": r.get("kind") or "notify",
+                "when": r["when"],
+                "place_id": str(place["id"]),
+                "place_name": place.get("name") or "",
+                "from": target.isoformat() if target else None,
+            })
+    out.sort(key=lambda a: (a["place_name"], a["title"]))
+    return out
+
+
+def place_list(places):
+    """The saved places the phone draws geofences around."""
+    return [{"id": str(p["id"]), "name": p.get("name") or "", "address": p.get("address") or "",
+             "latitude": p["latitude"], "longitude": p["longitude"], "radius_m": int(p.get("radius_m") or 150)}
+            for p in places if not p.get("deleted_at")]

@@ -89,7 +89,8 @@ def today():
 
 
 def _table(kind):
-    t = {"entries": "entries", "people": "people", "assets": "assets", "attachments": "attachments"}.get(kind)
+    t = {"entries": "entries", "people": "people", "assets": "assets", "attachments": "attachments",
+         "places": "places"}.get(kind)
     if not t:
         raise HTTPException(404, "unknown collection %s" % kind)
     return t
@@ -191,9 +192,10 @@ def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read")
 
 @app.get("/alerts")
 def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(need("read"))):
-    """Notifications and alarms for the phone to schedule itself, soonest first."""
+    """Notifications and alarms for the phone to schedule itself, soonest first, plus the saved
+    places and the arrive/leave alerts tied to them (the phone watches those itself)."""
     out = {"default_time": settings.alert_time, "timezone": settings.timezone, "days": days,
-           "alerts": [], "errors": []}
+           "alerts": [], "places": [], "place_alerts": [], "errors": []}
     try:
         try:
             tz = zoneinfo.ZoneInfo(settings.timezone)
@@ -207,6 +209,18 @@ def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(nee
         out["alerts"] = alerts.upcoming(rows, now, days, settings.alert_time)
     except Exception:
         log.exception("alerts failed")
+        out["errors"].append(traceback.format_exc())
+    try:
+        with db.read() as cur:
+            cur.execute("SELECT * FROM places WHERE deleted_at IS NULL ORDER BY name")
+            places = [store._row(r) for r in cur.fetchall()]
+            cur.execute("""SELECT * FROM entries WHERE deleted_at IS NULL AND status = 'open'
+                            AND (alerts @> '[{"when": "arrive"}]' OR alerts @> '[{"when": "leave"}]')""")
+            rows = [store._row(r) for r in cur.fetchall()]
+        out["places"] = alerts.place_list(places)
+        out["place_alerts"] = alerts.place_rules(rows, places)
+    except Exception:
+        log.exception("place alerts failed")
         out["errors"].append(traceback.format_exc())
     return ok(out)
 
