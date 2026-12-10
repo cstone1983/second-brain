@@ -96,7 +96,7 @@ class EndToEndTest {
     }
 
     @Test
-    fun tasksUndoAndPlaces() = runBlocking {
+    fun tasksUndoAndPlaces(): Unit = runBlocking {
         val api = api()
         val home = api.post("/places", JSONObject().put("name", "E2E Home").put("latitude", 44.0).put("longitude", -70.0).put("radius_m", 200))
         val task = api.post("/entries", JSONObject().put("title", "E2E take out the bins").put("type", "task")
