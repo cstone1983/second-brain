@@ -72,3 +72,40 @@ def test_endpoint(chris, claude):
     assert r.json()["alerts"] == []
     assert not [a for a in claude.get("/alerts").json()["alerts"] if a["entry_id"] == eid]
     assert chris.patch("/entries/" + eid, {"alerts": [{"kind": "siren"}]}).status_code == 400
+
+
+def test_set_day_rules():
+    assert fields._alerts([{"kind": "alarm", "on": "2026-12-11", "time": "7:30"}], "alerts") == [
+        {"kind": "alarm", "on": "2026-12-11", "time": "07:30"}]
+    for bad in ([{"on": "tomorrow"}], [{"on": "2026-12-11", "days_before": 2}],
+                [{"when": "arrive", "place": "00000000-0000-0000-0000-000000000001", "on": "2026-12-11"}]):
+        with pytest.raises(fields.Invalid):
+            fields._alerts(bad, "alerts")
+
+
+def test_set_day_alert_without_a_date():
+    rows = [
+        e(id="u", title="Call the plumber", alerts=[{"kind": "notify", "on": "2026-12-10", "time": "18:30"},
+                                                    {"kind": "alarm", "on": "2026-12-07", "time": None}]),
+        e(id="d", title="Dated", next_due=dt.date(2027, 3, 1),
+          alerts=[{"kind": "alarm", "on": "2026-12-09", "time": None}, {"kind": "notify", "days_before": 0, "time": None}]),
+        e(id="n", title="No date, plain rule", alerts=[{"kind": "notify", "days_before": 0, "time": "09:00"}]),
+    ]
+    got = alerts.upcoming(rows, NOW, 30, "08:00")
+    assert [(a["title"], a["kind"], a["at"], a["on"]) for a in got] == [
+        ("Dated", "alarm", "2026-12-09T08:00:00-05:00", "2026-12-09"),
+        ("Call the plumber", "notify", "2026-12-10T18:30:00-05:00", "2026-12-10"),  # the Dec 7 one has passed
+    ]
+    assert got[1]["target"] == "2026-12-10"
+    assert len({a["key"] for a in got}) == len(got)
+
+
+def test_set_day_endpoint(chris, claude):
+    day = (dt.date.today() + dt.timedelta(days=2)).isoformat()
+    r = chris.post("/entries", {"title": "Undated alert", "type": "task",
+                                "alerts": [{"kind": "notify", "on": day, "time": "18:00"}]})
+    assert r.status_code in (200, 201), r.text
+    eid = r.json()["id"]
+    assert r.json()["alerts"] == [{"kind": "notify", "on": day, "time": "18:00"}]
+    mine = [a for a in claude.get("/alerts").json()["alerts"] if a["entry_id"] == eid]
+    assert [(a["at"][:16], a["on"]) for a in mine] == [(day + "T18:00", day)]

@@ -118,6 +118,22 @@ class EndToEndTest {
     }
 
     @Test
+    fun setDayAlertOnUndatedTask(): Unit = runBlocking {
+        val api = api()
+        val day = java.time.LocalDate.now().plusDays(2).toString()
+        val task = api.post("/entries", JSONObject().put("title", "E2E undated reminder").put("type", "task")
+            .put("alerts", org.json.JSONArray().put(JSONObject().put("kind", "alarm").put("on", day).put("time", "18:30"))))
+        val rule = task.optJSONArray("alerts").objects().first()
+        assertTrue(AlertRules.isSetDay(rule))
+        val mine = PhoneAlert.listFrom(api.get("/alerts", mapOf("days" to "45")).optJSONArray("alerts"))
+            .filter { it.entryId == task.s("id") }
+        assertEquals(1, mine.size)
+        assertTrue(mine.first().isAlarm)
+        assertEquals("Reminder", mine.first().whenText)
+        api.post("/entries/${task.s("id")}/delete")
+    }
+
+    @Test
     fun badTokenAsksForSignIn() = runBlocking {
         try {
             Api({ server }) { "not-a-token" }.get("/home")

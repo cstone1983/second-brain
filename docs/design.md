@@ -113,6 +113,9 @@ Each entry has an `alerts` list. Left empty (null) it gets the default: a notifi
 before the date and one on the day, for tasks, maintenance, agreements and events. `[]` turns them
 off. Otherwise it holds up to 10 rules `{kind: notify|alarm, days_before, time}`; a rule without a
 time uses `HOMEBRAIN_ALERT_TIME` (08:00). The date is `next_due`, else `date`, else `date_from`.
+A rule can instead name a set day, `{kind, on: "YYYY-MM-DD", time}`, which fires that day whether or
+not the item has a date. The app offers this for undated items: Tomorrow, In 2 days or a picked day,
+at the usual time or a time picked on a clock.
 `GET /alerts?days=30` lists what is coming. The app schedules them itself with Android's alarm
 manager, so they fire without a connection: a notification, or for an alarm a ringing full-screen
 alarm with Stop and Snooze. It refreshes every few hours, after edits and after a restart.

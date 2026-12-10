@@ -110,6 +110,7 @@ TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 def _alerts(v, field):
     """None = the default alerts; [] = none; else up to 10 rules. A rule is timed,
     {"kind": "notify"|"alarm", "days_before": 0..3650, "time": "HH:MM" or null (the default time)},
+    on a set day whatever the item's date, {"kind": ..., "on": "YYYY-MM-DD", "time": "HH:MM" or null},
     or tied to a saved place, {"kind": "notify"|"alarm", "when": "arrive"|"leave", "place": place id}."""
     if v is None:
         return None
@@ -127,9 +128,9 @@ def _alerts(v, field):
     for a in v:
         if not isinstance(a, dict):
             raise Invalid("each of %s must be an object" % field)
-        extra = sorted(set(a) - {"kind", "days_before", "time", "when", "place"})
+        extra = sorted(set(a) - {"kind", "days_before", "time", "when", "place", "on"})
         if extra:
-            raise Invalid("unknown alert field(s): %s; allowed: kind, days_before, time, when, place" % ", ".join(extra))
+            raise Invalid("unknown alert field(s): %s; allowed: kind, days_before, on, time, when, place" % ", ".join(extra))
         kind = str(a.get("kind") or "notify").strip().lower()
         if kind not in ALERT_KINDS:
             raise Invalid("alert kind must be notify or alarm")
@@ -140,11 +141,19 @@ def _alerts(v, field):
             place = _uuid(a.get("place"), "place")
             if not place:
                 raise Invalid("a place alert needs the place's id")
-            if a.get("days_before") not in (None, 0, "") or a.get("time") not in (None, ""):
-                raise Invalid("a place alert has no days_before or time")
+            if a.get("days_before") not in (None, 0, "") or a.get("time") not in (None, "") or a.get("on") not in (None, ""):
+                raise Invalid("a place alert has no days_before, on or time")
             item = {"kind": kind, "when": when, "place": place}
         else:
-            days = _int_range(0, 3650)(a.get("days_before", 0), "days_before") or 0
+            on = None
+            if a.get("on") not in (None, ""):
+                if a.get("days_before") not in (None, 0, ""):
+                    raise Invalid("an alert has either on (a set day) or days_before, not both")
+                try:
+                    on = dt.date.fromisoformat(str(a.get("on")).strip()[:10]).isoformat()
+                except ValueError:
+                    raise Invalid('alert on must be a day like "2027-01-15"')
+            days = 0 if on else (_int_range(0, 3650)(a.get("days_before", 0), "days_before") or 0)
             t = a.get("time")
             if t in (None, ""):
                 t = None
@@ -156,7 +165,7 @@ def _alerts(v, field):
                     t = t[:5]
                 if not TIME_RE.match(t):
                     raise Invalid('alert time must look like "07:30" or "17:15"')
-            item = {"kind": kind, "days_before": days, "time": t}
+            item = {"kind": kind, "on": on, "time": t} if on else {"kind": kind, "days_before": days, "time": t}
         if item not in out:
             out.append(item)
     return out

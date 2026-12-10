@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
 package io.github.cstone1983.homebrain.ui
 
 import android.Manifest
@@ -36,6 +38,10 @@ import io.github.cstone1983.homebrain.objects
 import io.github.cstone1983.homebrain.s
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.Locale
 
 /** The "Alerts" part of an entry: what it will do, and a button to change it. */
 @Composable
@@ -49,7 +55,7 @@ fun AlertsSection(vm: AppViewModel, item: JSONObject, onSaved: () -> Unit) {
     SectionHeader("Alerts")
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         when {
-            rules == null && !dated -> Text("No date on this item, so no timed alerts. You can still add a reminder for arriving at or leaving a place.",
+            rules == null && !dated -> Text("No date on this item. Add an alert for tomorrow, in 2 days or a day you pick, or for arriving at or leaving a place.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             rules == null -> Text("Default: " + AlertRules.defaultText(item), style = MaterialTheme.typography.bodyLarge)
             rules.isEmpty() -> Text("Off", style = MaterialTheme.typography.bodyLarge)
@@ -61,8 +67,8 @@ fun AlertsSection(vm: AppViewModel, item: JSONObject, onSaved: () -> Unit) {
                 }
             }
         }
-        if (!dated && rules != null && rules.any { !AlertRules.isPlace(it) })
-            Text("Timed alerts need a date or a due date on the item.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        if (!dated && rules != null && rules.any { !AlertRules.isPlace(it) && !AlertRules.isSetDay(it) })
+            Text("Alerts counted in days before need a date on the item. Change them to a set day instead.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         OutlinedButton(onClick = { editing = true }, modifier = Modifier.padding(top = 4.dp)) { Text("Change alerts") }
     }
     if (editing) AlertsDialog(vm, rules, places, dated, onClose = { editing = false }) { value ->
@@ -82,8 +88,10 @@ private fun placeChoices(vm: AppViewModel): List<Pair<String, String>> {
 
 private const val AT_TIME = "time"
 
-private class RuleRow(kind: String, days: String, time: String, whenType: String = AT_TIME, place: String = "") {
+private class RuleRow(kind: String, days: String, time: String, whenType: String = AT_TIME, place: String = "", on: String = "") {
     var kind by mutableStateOf(kind)
+    /** A set day (YYYY-MM-DD) in place of days before; used when the item has no date. */
+    var on by mutableStateOf(on)
     var days by mutableStateOf(days)
     var time by mutableStateOf(time)
     /** time, arrive or leave */
@@ -104,11 +112,10 @@ private fun AlertsDialog(
                 val t = r.s("time")
                 add(RuleRow(if (r.s("kind") == PhoneAlert.KIND_ALARM) PhoneAlert.KIND_ALARM else PhoneAlert.KIND_NOTIFY,
                     r.optInt("days_before", 0).toString(), if (t.isEmpty()) "" else Dates.clock(t),
-                    if (AlertRules.isPlace(r)) r.s("when") else AT_TIME, r.s("place")))
+                    if (AlertRules.isPlace(r)) r.s("when") else AT_TIME, r.s("place"), r.s("on")))
             }
             if (isEmpty()) {
-                if (dated || places.isEmpty()) add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", ""))
-                else add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", "", PlaceAlert.ARRIVE, places.first().first))
+                add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", "", on = if (dated) "" else tomorrow()))
             }
         }
     }
@@ -151,7 +158,10 @@ private fun AlertsDialog(
                                     }, label = { Text(label) }, modifier = Modifier.padding(end = 6.dp))
                                 }
                             }
-                            if (r.whenType == AT_TIME) Row {
+                            if (r.whenType == AT_TIME && (!dated || r.on.isNotEmpty())) {
+                                DayChoice(r)
+                                TimeChoice(r)
+                            } else if (r.whenType == AT_TIME) Row {
                                 OutlinedTextField(r.days, { r.days = it.filter { c -> c.isDigit() }.take(4) }, label = { Text("Days before") },
                                     singleLine = true, keyboardOptions = numbers, modifier = Modifier.weight(1f).padding(end = 8.dp))
                                 OutlinedTextField(r.time, { r.time = it.take(10) }, label = { Text("Time") }, placeholder = { Text("usual") },
@@ -167,12 +177,15 @@ private fun AlertsDialog(
                     }
                     item {
                         Row {
-                            TextButton(onClick = { if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_ALARM, "0", "")) }) { Text("Add a time") }
+                            TextButton(onClick = {
+                                if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_ALARM, "0", "", on = if (dated) "" else tomorrow()))
+                            }) { Text("Add a time") }
                             if (places.isNotEmpty()) TextButton(onClick = {
                                 if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", "", PlaceAlert.ARRIVE, places.first().first))
                             }) { Text("Add a place") }
                         }
-                        Note("0 days before is the day itself. Leave the time empty for the usual morning time. " +
+                        Note((if (dated) "0 days before is the day itself. Leave the time empty for the usual morning time. "
+                              else "With no time picked, it goes off at the usual morning time. ") +
                             "A place reminder goes off the next time you arrive or leave, from the item's date on (any time if it has none).", Modifier)
                         if (rows.any { it.kind == PhoneAlert.KIND_ALARM } && !vm.alerts.canBeExact)
                             Note("Alarms ring on the minute only once \"Alarms & reminders\" is allowed for Home Brain (Settings, Alerts).", Modifier)
@@ -197,14 +210,22 @@ private fun AlertsDialog(
                                 out.put(JSONObject().put("kind", r.kind).put("when", r.whenType).put("place", r.place))
                                 continue
                             }
-                            val days = r.days.toIntOrNull()
-                            if (days == null || days > 3650) {
-                                error = "Days before must be a number from 0 to 3650"
-                                return@TextButton
-                            }
                             val t = if (r.time.isBlank()) null else Dates.parseTime(r.time)
                             if (r.time.isNotBlank() && t == null) {
                                 error = "\"${r.time}\" isn't a time. Try 7:30 AM or 17:15."
+                                return@TextButton
+                            }
+                            if (r.on.isNotEmpty()) {
+                                out.put(JSONObject().put("kind", r.kind).put("on", r.on).put("time", t ?: JSONObject.NULL))
+                                continue
+                            }
+                            if (!dated) {
+                                error = "Pick a day for each timed alert"
+                                return@TextButton
+                            }
+                            val days = r.days.toIntOrNull()
+                            if (days == null || days > 3650) {
+                                error = "Days before must be a number from 0 to 3650"
                                 return@TextButton
                             }
                             out.put(JSONObject().put("kind", r.kind).put("days_before", days).put("time", t ?: JSONObject.NULL))
@@ -216,6 +237,65 @@ private fun AlertsDialog(
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
     )
+}
+
+private fun tomorrow(): String = LocalDate.now().plusDays(1).toString()
+
+/** Which day a set-day alert goes off: tomorrow, in 2 days, or a day picked on the calendar. */
+@Composable
+private fun DayChoice(r: RuleRow) {
+    var picking by remember { mutableStateOf(false) }
+    val today = LocalDate.now()
+    val t1 = today.plusDays(1).toString()
+    val t2 = today.plusDays(2).toString()
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
+        FilterChip(selected = r.on == t1, onClick = { r.on = t1 }, label = { Text("Tomorrow") }, modifier = Modifier.padding(end = 6.dp))
+        FilterChip(selected = r.on == t2, onClick = { r.on = t2 }, label = { Text("In 2 days") }, modifier = Modifier.padding(end = 6.dp))
+        val picked = r.on.isNotEmpty() && r.on != t1 && r.on != t2
+        FilterChip(selected = picked, onClick = { picking = true }, label = { Text(if (picked) Dates.show(r.on) else "Pick a day") })
+    }
+    if (picking) {
+        val state = rememberDatePickerState(
+            initialSelectedDateMillis = (Dates.parse(r.on) ?: today.plusDays(1)).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
+        DatePickerDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { r.on = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString() }
+                    picking = false
+                }) { Text("Set day") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        ) { DatePicker(state) }
+    }
+}
+
+/** The time of day for a set-day alert: the usual morning time, or one picked on a clock. */
+@Composable
+private fun TimeChoice(r: RuleRow) {
+    var picking by remember { mutableStateOf(false) }
+    val hhmm = if (r.time.isBlank()) null else Dates.parseTime(r.time)
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 4.dp)) {
+        FilterChip(selected = hhmm == null, onClick = { r.time = "" }, label = { Text("Usual time") }, modifier = Modifier.padding(end = 6.dp))
+        FilterChip(selected = hhmm != null, onClick = { picking = true },
+            label = { Text(if (hhmm != null) Dates.clock(hhmm) else "Pick a time") })
+    }
+    if (picking) {
+        val parts = (hhmm ?: "18:00").split(":")
+        val state = rememberTimePickerState(initialHour = parts[0].toIntOrNull() ?: 18, initialMinute = parts.getOrNull(1)?.toIntOrNull() ?: 0)
+        AlertDialog(
+            onDismissRequest = { picking = false },
+            title = { Text("Time of day") },
+            text = { TimePicker(state) },
+            confirmButton = {
+                TextButton(onClick = {
+                    r.time = Dates.clock("%02d:%02d".format(Locale.US, state.hour, state.minute))
+                    picking = false
+                }) { Text("Set time") }
+            },
+            dismissButton = { TextButton(onClick = { picking = false }) { Text("Cancel") } },
+        )
+    }
 }
 
 /** Settings: whether the phone lets Home Brain notify and ring, with buttons to fix what's off. */

@@ -210,7 +210,9 @@ def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(nee
         now = dt.datetime.now(tz).replace(second=0, microsecond=0)
         with db.read() as cur:
             cur.execute("""SELECT * FROM entries WHERE deleted_at IS NULL AND status = 'open'
-                            AND COALESCE(next_due, date, date_from) >= %s::date""", (now.date(),))
+                            AND (COALESCE(next_due, date, date_from) >= %s::date
+                                 OR jsonb_path_exists(COALESCE(alerts, '[]'::jsonb), '$[*] ? (exists(@.on))'))""",
+                        (now.date(),))
             rows = [store._row(r) for r in cur.fetchall()]
         out["alerts"] = alerts.upcoming(rows, now, days, settings.alert_time)
     except Exception:

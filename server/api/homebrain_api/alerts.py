@@ -46,25 +46,35 @@ def upcoming(entries, now, days, default_time="08:00"):
         if e.get("deleted_at") or e.get("status") != "open":
             continue
         target = target_date(e)
-        if target is None:
-            continue
         for r in rules(e):
             if r.get("when"):
                 continue  # place alerts: the phone fires these itself, see place_rules
-            day = target - dt.timedelta(days=int(r.get("days_before") or 0))
+            if r.get("on"):
+                # a set day, whatever the item's date (or with no date at all)
+                try:
+                    day = dt.date.fromisoformat(str(r["on"])[:10])
+                except ValueError:
+                    continue
+                key_day = "on " + day.isoformat()
+            elif target is None:
+                continue
+            else:
+                day = target - dt.timedelta(days=int(r.get("days_before") or 0))
+                key_day = target
             at = dt.datetime.combine(day, _time(r.get("time"), default_time), tzinfo=now.tzinfo)
             if not (now <= at < end):
                 continue
             out.append({
-                "key": "%s|%s|%s|%s|%s" % (e["id"], r.get("kind"), r.get("days_before") or 0, r.get("time") or "", target),
+                "key": "%s|%s|%s|%s|%s" % (e["id"], r.get("kind"), r.get("days_before") or 0, r.get("time") or "", key_day),
                 "entry_id": str(e["id"]),
                 "title": e.get("title") or (e.get("body") or "")[:80] or "Home Brain item",
                 "property": e.get("property"),
                 "type": e.get("type"),
                 "kind": r.get("kind") or "notify",
                 "at": at.isoformat(),
-                "target": target.isoformat(),
-                "days_before": int(r.get("days_before") or 0),
+                "target": (target or day).isoformat(),
+                "days_before": 0 if r.get("on") else int(r.get("days_before") or 0),
+                "on": day.isoformat() if r.get("on") else None,
             })
     out.sort(key=lambda a: (a["at"], a["title"]))
     return out

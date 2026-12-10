@@ -51,7 +51,16 @@ data class PhoneAlert(
             PhoneAlert(
                 key = o.s("key"), entryId = o.s("entry_id"), title = o.s("title").ifEmpty { "Home Brain" },
                 place = o.s("property"), kind = if (o.s("kind") == KIND_ALARM) KIND_ALARM else KIND_NOTIFY,
-                atMillis = millis, target = o.s("target"), daysBefore = o.optInt("days_before", 0), label = o.s("label"),
+                atMillis = millis, target = o.s("target"), daysBefore = o.optInt("days_before", 0),
+                label = o.s("label").ifEmpty {
+                    // an alert on a set day: say "Reminder", and the due date when the item has another one
+                    val on = o.s("on")
+                    when {
+                        on.isEmpty() -> ""
+                        o.s("target").isEmpty() || o.s("target") == on -> "Reminder"
+                        else -> "Reminder, due " + Dates.show(o.s("target"))
+                    }
+                },
             ).takeIf { it.key.isNotEmpty() && it.entryId.isNotEmpty() }
         } catch (e: Exception) {
             null
@@ -73,13 +82,15 @@ object AlertRules {
             val name = placeNames[rule.s("place")] ?: "a place that was removed"
             return if (rule.s("when") == PlaceAlert.LEAVE) "$kind when you leave $name" else "$kind when you arrive at $name"
         }
+        val time = rule.s("time").let { if (it.isEmpty()) "at the usual time" else "at " + Dates.clock(it) }
+        val on = rule.s("on")
+        if (on.isNotEmpty()) return "$kind on ${Dates.show(on)} $time"
         val days = rule.optInt("days_before", 0)
         val day = when (days) {
             0 -> "on the day"
             1 -> "1 day before"
             else -> "$days days before"
         }
-        val time = rule.s("time").let { if (it.isEmpty()) "at the usual time" else "at " + Dates.clock(it) }
         return "$kind $day $time"
     }
 
@@ -90,6 +101,9 @@ object AlertRules {
         return if (lead > 0) "Notification $lead days before and on the day, at the usual time"
         else "Notification on the day, at the usual time"
     }
+
+    /** A rule on a set day, which works whether or not the item has a date. */
+    fun isSetDay(rule: JSONObject): Boolean = rule.s("on").isNotEmpty()
 
     fun hasDate(entry: JSONObject): Boolean =
         entry.s("next_due").isNotEmpty() || entry.s("date").isNotEmpty() || entry.s("date_from").isNotEmpty()
