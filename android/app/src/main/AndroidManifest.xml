@@ -8,6 +8,13 @@
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Place reminders: geofences for saved places, which fire with the app closed only when
+         location is allowed all the time -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <!-- Settings can ask to leave Home Brain out of battery optimization so it never sleeps -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application
         android:allowBackup="false"
@@ -62,6 +69,10 @@
 
         <receiver
             android:name=".AlertReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".GeofenceReceiver"
             android:exported="false" />
 
         <receiver

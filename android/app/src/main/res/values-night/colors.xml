@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lagoon's background, shown for a moment while the app starts in dark mode -->
+    <color name="window">#FF0E1726</color>
+</resources>

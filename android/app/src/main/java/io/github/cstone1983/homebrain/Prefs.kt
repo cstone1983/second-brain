@@ -23,6 +23,11 @@ class Prefs(context: Context) {
         get() = p.getString("layout", LAYOUT_TODAY) ?: LAYOUT_TODAY
         set(v) = p.edit().putString("layout", if (v in LAYOUTS) v else LAYOUT_TODAY).apply()
 
+    /** Look: follow (Sunrise by day, Lagoon in dark mode), sunrise or lagoon. */
+    var look: String
+        get() = p.getString("look", LOOK_FOLLOW) ?: LOOK_FOLLOW
+        set(v) = p.edit().putString("look", if (v in LOOKS) v else LOOK_FOLLOW).apply()
+
     var askedNotifications: Boolean
         get() = p.getBoolean("asked_notifications", false)
         set(v) = p.edit().putBoolean("asked_notifications", v).apply()
@@ -39,6 +44,10 @@ class Prefs(context: Context) {
         const val LAYOUT_TIMELINE = "timeline"
         const val LAYOUT_SPACES = "spaces"
         val LAYOUTS = listOf(LAYOUT_TODAY, LAYOUT_TIMELINE, LAYOUT_SPACES)
+        const val LOOK_FOLLOW = "follow"
+        const val LOOK_SUNRISE = "sunrise"
+        const val LOOK_LAGOON = "lagoon"
+        val LOOKS = listOf(LOOK_FOLLOW, LOOK_SUNRISE, LOOK_LAGOON)
 
         fun cleanUrl(v: String): String = v.trim().trimEnd('/')
     }

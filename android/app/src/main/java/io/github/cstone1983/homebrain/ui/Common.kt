@@ -2,8 +2,12 @@
 
 package io.github.cstone1983.homebrain.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -14,7 +18,10 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,30 +59,71 @@ fun entryLine(e: JSONObject): String {
     return parts.joinToString(" · ")
 }
 
+/** A short label and an icon for an entry's type. */
+fun typeLabel(type: String): String = when (type) {
+    "maintenance" -> "Upkeep"
+    "" -> "Note"
+    else -> nice(type)
+}
+
+/** The round tick that marks something done. */
+@Composable
+fun TickButton(onClick: () -> Unit, done: Boolean = false, tint: Tint = hb.task) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (done) tint.ink else Color.Transparent,
+        border = if (done) null else BorderStroke(2.dp, tint.ink),
+        modifier = Modifier.size(30.dp).semantics { contentDescription = if (done) "Mark not done" else "Mark done" },
+    ) {
+        if (done) Icon(Icons.Filled.Check, contentDescription = null, tint = tint.soft, modifier = Modifier.padding(4.dp))
+    }
+}
+
+/** A coloured pill, e.g. the item's type or a place. */
+@Composable
+fun Pill(text: String, tint: Tint, modifier: Modifier = Modifier) {
+    Surface(color = tint.soft, shape = RoundedCornerShape(50), modifier = modifier) {
+        Text(text, color = tint.ink, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+            maxLines = 1, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+    }
+}
+
+/** One entry as a card: a coloured stripe for its type, title, when, and a tick when it can be done. */
 @Composable
 fun EntryRow(e: JSONObject, onOpen: () -> Unit, onDone: (() -> Unit)? = null, extra: String = "") {
-    ListItem(
-        modifier = Modifier.clickable(onClick = onOpen),
-        headlineContent = { Text(titleOf(e), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-        supportingContent = {
-            val line = listOf(entryLine(e), extra).filter { it.isNotEmpty() }.joinToString("\n")
-            if (line.isNotEmpty()) Text(line, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        },
-        trailingContent = if (onDone != null && canBeDone(e)) {
-            { IconButton(onClick = onDone) { Icon(Icons.Filled.Check, contentDescription = "Mark done") } }
-        } else null,
-    )
+    val tint = hb.forType(e.s("type"))
+    Surface(
+        onClick = onOpen,
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(IntrinsicSize.Min)) {
+            Box(Modifier.width(5.dp).fillMaxHeight().background(tint.ink))
+            Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)) {
+                Text(titleOf(e), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                val line = listOf(entryLine(e), extra).filter { it.isNotEmpty() }.joinToString("\n")
+                if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+            }
+            if (onDone != null && canBeDone(e)) Box(Modifier.padding(end = 14.dp)) { TickButton(onDone, tint = tint) }
+        }
+    }
 }
 
 @Composable
-fun SectionHeader(text: String, count: Int = -1) {
-    Text(
-        if (count >= 0) "$text ($count)" else text,
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
-        color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
-    )
+fun SectionHeader(text: String, count: Int = -1, color: Color = Color.Unspecified) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 6.dp)) {
+        Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold,
+            color = if (color == Color.Unspecified) hb.accentInk else color)
+        if (count >= 0) Surface(color = if (color == Color.Unspecified) hb.accentSoft else color.copy(alpha = 0.16f), shape = RoundedCornerShape(50),
+            modifier = Modifier.padding(start = 8.dp)) {
+            Text("$count", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                color = if (color == Color.Unspecified) hb.accentInk else color, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+        }
+    }
 }
 
 @Composable

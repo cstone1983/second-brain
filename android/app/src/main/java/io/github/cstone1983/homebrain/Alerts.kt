@@ -23,12 +23,14 @@ data class PhoneAlert(
     val atMillis: Long,
     val target: String,
     val daysBefore: Int,
+    /** Replaces the "Today"/"Tomorrow" line, e.g. "Arrived at Home" for a place reminder. */
+    val label: String = "",
 ) {
     val isAlarm: Boolean get() = kind == KIND_ALARM
 
     /** What the notification says under the title, e.g. "Due tomorrow" or "Today". */
     val whenText: String
-        get() = when (daysBefore) {
+        get() = if (label.isNotEmpty()) label else when (daysBefore) {
             0 -> "Today"
             1 -> "Tomorrow"
             else -> "In $daysBefore days, " + Dates.show(target)
@@ -36,7 +38,7 @@ data class PhoneAlert(
 
     fun toJson(): JSONObject = JSONObject()
         .put("key", key).put("entry_id", entryId).put("title", title).put("property", place)
-        .put("kind", kind).put("at_millis", atMillis).put("target", target).put("days_before", daysBefore)
+        .put("kind", kind).put("at_millis", atMillis).put("target", target).put("days_before", daysBefore).put("label", label)
 
     companion object {
         const val KIND_NOTIFY = "notify"
@@ -49,7 +51,7 @@ data class PhoneAlert(
             PhoneAlert(
                 key = o.s("key"), entryId = o.s("entry_id"), title = o.s("title").ifEmpty { "Home Brain" },
                 place = o.s("property"), kind = if (o.s("kind") == KIND_ALARM) KIND_ALARM else KIND_NOTIFY,
-                atMillis = millis, target = o.s("target"), daysBefore = o.optInt("days_before", 0),
+                atMillis = millis, target = o.s("target"), daysBefore = o.optInt("days_before", 0), label = o.s("label"),
             ).takeIf { it.key.isNotEmpty() && it.entryId.isNotEmpty() }
         } catch (e: Exception) {
             null
@@ -61,8 +63,16 @@ data class PhoneAlert(
 
 /** How an entry's alert rules read in the app. [rules] null means the server's default. */
 object AlertRules {
-    fun describe(rule: JSONObject): String {
+    /** A rule that fires on arriving at or leaving a saved place, not at a time. */
+    fun isPlace(rule: JSONObject): Boolean = rule.s("when") == PlaceAlert.ARRIVE || rule.s("when") == PlaceAlert.LEAVE
+
+    /** [placeNames] maps saved place ids to names, for place rules. */
+    fun describe(rule: JSONObject, placeNames: Map<String, String> = emptyMap()): String {
         val kind = if (rule.s("kind") == PhoneAlert.KIND_ALARM) "Alarm" else "Notification"
+        if (isPlace(rule)) {
+            val name = placeNames[rule.s("place")] ?: "a place that was removed"
+            return if (rule.s("when") == PlaceAlert.LEAVE) "$kind when you leave $name" else "$kind when you arrive at $name"
+        }
         val days = rule.optInt("days_before", 0)
         val day = when (days) {
             0 -> "on the day"
@@ -191,10 +201,15 @@ class AlertScheduler(context: Context) {
     }
 }
 
-/** Fetches the next weeks of alerts from the server and sets them on the phone. Returns how many. */
+/** Fetches the next weeks of alerts from the server and sets them on the phone, with the
+ *  geofences for place reminders. Returns how many timed alerts are set. */
 suspend fun refreshAlerts(ctx: Context, api: Api): Int {
     val r = api.get("/alerts", mapOf("days" to "45"))
     val list = PhoneAlert.listFrom(r.optJSONArray("alerts"))
     AlertScheduler(ctx).apply(list)
+    // An older server sends no places; leave the phone's copy alone then.
+    if (r.has("places") && r.has("place_alerts")) {
+        GeofenceManager(ctx).apply(SavedPlace.listFrom(r.optJSONArray("places")), PlaceAlert.listFrom(r.optJSONArray("place_alerts")))
+    }
     return list.size
 }

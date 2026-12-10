@@ -96,6 +96,28 @@ class EndToEndTest {
     }
 
     @Test
+    fun tasksUndoAndPlaces() = runBlocking {
+        val api = api()
+        val home = api.post("/places", JSONObject().put("name", "E2E Home").put("latitude", 44.0).put("longitude", -70.0).put("radius_m", 200))
+        val task = api.post("/entries", JSONObject().put("title", "E2E take out the bins").put("type", "task")
+            .put("alerts", org.json.JSONArray().put(JSONObject().put("kind", "notify").put("when", "arrive").put("place", home.s("id")))))
+        val open = api.get("/tasks").list("open").first { it.s("id") == task.s("id") }
+        assertEquals("E2E Home", open.list("place_rules").first().s("name"))
+
+        val alerts = api.get("/alerts", mapOf("days" to "45"))
+        val places = SavedPlace.listFrom(alerts.optJSONArray("places"))
+        val placeAlerts = PlaceAlert.listFrom(alerts.optJSONArray("place_alerts"))
+        assertTrue(places.any { it.id == home.s("id") && it.radius == 200 })
+        assertTrue(placeAlerts.any { it.entryId == task.s("id") && it.whenType == PlaceAlert.ARRIVE })
+
+        api.post("/entries/${task.s("id")}/done")
+        assertTrue(api.get("/tasks").list("done").any { it.s("id") == task.s("id") })
+        assertEquals("open", api.post("/entries/${task.s("id")}/undone").obj("entry").s("status"))
+        api.post("/entries/${task.s("id")}/delete")
+        api.post("/places/${home.s("id")}/delete")
+    }
+
+    @Test
     fun badTokenAsksForSignIn() = runBlocking {
         try {
             Api({ server }) { "not-a-token" }.get("/home")

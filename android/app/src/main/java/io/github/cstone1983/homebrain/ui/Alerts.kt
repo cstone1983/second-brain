@@ -9,7 +9,11 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.KeyboardOptions
@@ -24,7 +28,10 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import io.github.cstone1983.homebrain.AlertRules
 import io.github.cstone1983.homebrain.AppViewModel
 import io.github.cstone1983.homebrain.Dates
+import io.github.cstone1983.homebrain.GeofenceManager
 import io.github.cstone1983.homebrain.PhoneAlert
+import io.github.cstone1983.homebrain.PlaceAlert
+import io.github.cstone1983.homebrain.list
 import io.github.cstone1983.homebrain.objects
 import io.github.cstone1983.homebrain.s
 import org.json.JSONArray
@@ -35,18 +42,30 @@ import org.json.JSONObject
 fun AlertsSection(vm: AppViewModel, item: JSONObject, onSaved: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val rules = if (item.isNull("alerts") || !item.has("alerts")) null else item.optJSONArray("alerts").objects()
+    LaunchedEffect(Unit) { if (vm.places.data == null) vm.refreshPlaces() }
+    val places = placeChoices(vm)
+    val names = places.toMap()
+    val dated = AlertRules.hasDate(item)
     SectionHeader("Alerts")
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
         when {
-            !AlertRules.hasDate(item) -> Text("Alerts need a date or a due date on the item.",
+            rules == null && !dated -> Text("No date on this item, so no timed alerts. You can still add a reminder for arriving at or leaving a place.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             rules == null -> Text("Default: " + AlertRules.defaultText(item), style = MaterialTheme.typography.bodyLarge)
             rules.isEmpty() -> Text("Off", style = MaterialTheme.typography.bodyLarge)
-            else -> rules.forEach { Text(AlertRules.describe(it), style = MaterialTheme.typography.bodyLarge) }
+            else -> rules.forEach { r ->
+                val t = if (AlertRules.isPlace(r)) hb.place else if (r.s("kind") == PhoneAlert.KIND_ALARM) hb.event else hb.task
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp)) {
+                    Box(Modifier.size(10.dp).background(t.ink, CircleShape))
+                    Text(AlertRules.describe(r, names), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 10.dp))
+                }
+            }
         }
+        if (!dated && rules != null && rules.any { !AlertRules.isPlace(it) })
+            Text("Timed alerts need a date or a due date on the item.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         OutlinedButton(onClick = { editing = true }, modifier = Modifier.padding(top = 4.dp)) { Text("Change alerts") }
     }
-    if (editing) AlertsDialog(vm, rules, onClose = { editing = false }) { value ->
+    if (editing) AlertsDialog(vm, rules, places, dated, onClose = { editing = false }) { value ->
         editing = false
         vm.act("Alerts saved", { onSaved() }) {
             vm.api.patch("/entries/${item.s("id")}", JSONObject().put("alerts", value))
@@ -54,24 +73,43 @@ fun AlertsSection(vm: AppViewModel, item: JSONObject, onSaved: () -> Unit) {
     }
 }
 
-private class RuleRow(kind: String, days: String, time: String) {
+/** Saved places to pick from: the server's list when it has loaded, else the phone's copy. */
+@Composable
+private fun placeChoices(vm: AppViewModel): List<Pair<String, String>> {
+    val fromServer = vm.places.data?.list("items")?.map { it.s("id") to it.s("name") }
+    return fromServer ?: remember { GeofenceManager(vm.getApplication()).places.map { it.id to it.name } }
+}
+
+private const val AT_TIME = "time"
+
+private class RuleRow(kind: String, days: String, time: String, whenType: String = AT_TIME, place: String = "") {
     var kind by mutableStateOf(kind)
     var days by mutableStateOf(days)
     var time by mutableStateOf(time)
+    /** time, arrive or leave */
+    var whenType by mutableStateOf(whenType)
+    var place by mutableStateOf(place)
 }
 
 /** Default, off, or a list of notifications and alarms, each some days before at a time. */
 @Composable
-private fun AlertsDialog(vm: AppViewModel, current: List<JSONObject>?, onClose: () -> Unit, onSave: (Any) -> Unit) {
+private fun AlertsDialog(
+    vm: AppViewModel, current: List<JSONObject>?, places: List<Pair<String, String>>, dated: Boolean,
+    onClose: () -> Unit, onSave: (Any) -> Unit,
+) {
     var mode by remember { mutableStateOf(when { current == null -> "default"; current.isEmpty() -> "off"; else -> "custom" }) }
     val rows = remember {
         mutableStateListOf<RuleRow>().apply {
             for (r in current ?: emptyList()) {
                 val t = r.s("time")
                 add(RuleRow(if (r.s("kind") == PhoneAlert.KIND_ALARM) PhoneAlert.KIND_ALARM else PhoneAlert.KIND_NOTIFY,
-                    r.optInt("days_before", 0).toString(), if (t.isEmpty()) "" else Dates.clock(t)))
+                    r.optInt("days_before", 0).toString(), if (t.isEmpty()) "" else Dates.clock(t),
+                    if (AlertRules.isPlace(r)) r.s("when") else AT_TIME, r.s("place")))
             }
-            if (isEmpty()) add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", ""))
+            if (isEmpty()) {
+                if (dated || places.isEmpty()) add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", ""))
+                else add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", "", PlaceAlert.ARRIVE, places.first().first))
+            }
         }
     }
     var error by remember { mutableStateOf("") }
@@ -83,7 +121,10 @@ private fun AlertsDialog(vm: AppViewModel, current: List<JSONObject>?, onClose: 
         text = {
             LazyColumn {
                 item {
-                    for ((value, label) in listOf("default" to "Default (a notification on the day)", "off" to "No alerts", "custom" to "Choose my own")) {
+                    for ((value, label) in listOf(
+                        "default" to (if (dated) "Default (a notification on the day)" else "Default (none without a date)"),
+                        "off" to "No alerts", "custom" to "Choose my own",
+                    )) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { mode = value }) {
                             RadioButton(selected = mode == value, onClick = { mode = value })
                             Text(label)
@@ -102,17 +143,37 @@ private fun AlertsDialog(vm: AppViewModel, current: List<JSONObject>?, onClose: 
                                 Spacer(Modifier.weight(1f))
                                 if (rows.size > 1) TextButton(onClick = { rows.removeAt(i) }) { Text("Remove") }
                             }
-                            Row {
+                            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                for ((value, label) in listOf(AT_TIME to "At a time", PlaceAlert.ARRIVE to "Arrive", PlaceAlert.LEAVE to "Leave")) {
+                                    FilterChip(selected = r.whenType == value, onClick = {
+                                        r.whenType = value
+                                        if (value != AT_TIME && r.place.isEmpty()) r.place = places.firstOrNull()?.first ?: ""
+                                    }, label = { Text(label) }, modifier = Modifier.padding(end = 6.dp))
+                                }
+                            }
+                            if (r.whenType == AT_TIME) Row {
                                 OutlinedTextField(r.days, { r.days = it.filter { c -> c.isDigit() }.take(4) }, label = { Text("Days before") },
                                     singleLine = true, keyboardOptions = numbers, modifier = Modifier.weight(1f).padding(end = 8.dp))
                                 OutlinedTextField(r.time, { r.time = it.take(10) }, label = { Text("Time") }, placeholder = { Text("usual") },
                                     singleLine = true, modifier = Modifier.weight(1f))
+                            } else if (places.isEmpty()) {
+                                Note("No saved places yet. Add Home or Work in Settings, Places.", Modifier)
+                            } else Row(Modifier.horizontalScroll(rememberScrollState())) {
+                                for ((id, name) in places) FilterChip(selected = r.place == id, onClick = { r.place = id },
+                                    label = { Text(name) }, modifier = Modifier.padding(end = 6.dp),
+                                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = hb.place.soft, selectedLabelColor = hb.place.ink))
                             }
                         }
                     }
                     item {
-                        TextButton(onClick = { if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_ALARM, "0", "")) }) { Text("Add another") }
-                        Note("0 days before is the day itself. Leave the time empty for the usual morning time.", Modifier)
+                        Row {
+                            TextButton(onClick = { if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_ALARM, "0", "")) }) { Text("Add a time") }
+                            if (places.isNotEmpty()) TextButton(onClick = {
+                                if (rows.size < 10) rows.add(RuleRow(PhoneAlert.KIND_NOTIFY, "0", "", PlaceAlert.ARRIVE, places.first().first))
+                            }) { Text("Add a place") }
+                        }
+                        Note("0 days before is the day itself. Leave the time empty for the usual morning time. " +
+                            "A place reminder goes off the next time you arrive or leave, from the item's date on (any time if it has none).", Modifier)
                         if (rows.any { it.kind == PhoneAlert.KIND_ALARM } && !vm.alerts.canBeExact)
                             Note("Alarms ring on the minute only once \"Alarms & reminders\" is allowed for Home Brain (Settings, Alerts).", Modifier)
                     }
@@ -128,6 +189,14 @@ private fun AlertsDialog(vm: AppViewModel, current: List<JSONObject>?, onClose: 
                     else -> {
                         val out = JSONArray()
                         for (r in rows) {
+                            if (r.whenType != AT_TIME) {
+                                if (r.place.isEmpty()) {
+                                    error = "Pick a place for each arrive or leave reminder"
+                                    return@TextButton
+                                }
+                                out.put(JSONObject().put("kind", r.kind).put("when", r.whenType).put("place", r.place))
+                                continue
+                            }
                             val days = r.days.toIntOrNull()
                             if (days == null || days > 3650) {
                                 error = "Days before must be a number from 0 to 3650"
@@ -177,13 +246,13 @@ fun AlertSettings(vm: AppViewModel) {
     if (!exact) {
         Note("Alerts may be a few minutes late until \"Alarms & reminders\" is allowed.")
         OutlinedButton(onClick = {
-            if (Build.VERSION.SDK_INT >= 31) launch(ctx, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + ctx.packageName)))
+            if (Build.VERSION.SDK_INT >= 31) launchSettings(ctx, Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:" + ctx.packageName)))
         }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Allow alarms on time") }
     }
     if (!fullScreen) {
         Note("Alarms ring, but can't fill the lock screen until full-screen alerts are allowed.")
         OutlinedButton(onClick = {
-            if (Build.VERSION.SDK_INT >= 34) launch(ctx, Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + ctx.packageName)))
+            if (Build.VERSION.SDK_INT >= 34) launchSettings(ctx, Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + ctx.packageName)))
         }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Allow full-screen alarms") }
     }
     Row(Modifier.padding(horizontal = 12.dp)) {
@@ -202,9 +271,9 @@ private fun canNotify(ctx: Context): Boolean {
 }
 
 private fun openAppNotificationSettings(ctx: Context) =
-    launch(ctx, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
+    launchSettings(ctx, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName))
 
-private fun launch(ctx: Context, i: Intent) {
+internal fun launchSettings(ctx: Context, i: Intent) {
     try {
         ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (e: ActivityNotFoundException) {

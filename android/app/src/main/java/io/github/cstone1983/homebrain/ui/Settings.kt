@@ -2,7 +2,10 @@ package io.github.cstone1983.homebrain.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +22,12 @@ import io.github.cstone1983.homebrain.AuthManager
 import io.github.cstone1983.homebrain.BuildConfig
 import io.github.cstone1983.homebrain.Prefs
 import kotlinx.coroutines.launch
+
+private val LOOK_NAMES = listOf(
+    Prefs.LOOK_FOLLOW to "Follow the phone: Sunrise by day, Lagoon in dark mode",
+    Prefs.LOOK_SUNRISE to "Sunrise: warm and light",
+    Prefs.LOOK_LAGOON to "Lagoon: dark and bright",
+)
 
 private val LAYOUT_NAMES = listOf(
     Prefs.LAYOUT_TODAY to "Today: what's due and what needs you",
@@ -62,6 +71,15 @@ fun SettingsScreen(vm: AppViewModel) {
         }
         if (check.isNotEmpty()) Note(check)
 
+        SectionHeader("Look")
+        for ((value, label) in LOOK_NAMES) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { vm.chooseLook(value) }.padding(horizontal = 8.dp)) {
+                RadioButton(selected = vm.look == value, onClick = { vm.chooseLook(value) })
+                Text(label, modifier = Modifier.weight(1f))
+                LookSwatch(value)
+            }
+        }
+
         SectionHeader("Home screen")
         for ((value, label) in LAYOUT_NAMES) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { vm.chooseLayout(value) }.padding(horizontal = 8.dp)) {
@@ -70,7 +88,16 @@ fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
-        if (vm.signedIn) AlertSettings(vm)
+        if (vm.signedIn) {
+            AlertSettings(vm)
+            SectionHeader("Places")
+            Note("Saved places, for reminders when you arrive or leave.")
+            LocationAccess(vm)
+            OutlinedButton(onClick = { vm.open(io.github.cstone1983.homebrain.Screen.Places) }, modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text("Manage places")
+            }
+        }
+        BatterySettings()
 
         SectionHeader("Account")
         if (vm.signedIn) {
@@ -115,5 +142,20 @@ fun SignInScreen(vm: AppViewModel) {
             }
         }) { Text(if (busy) "Signing in..." else "Sign in") }
         TextButton(onClick = { vm.open(io.github.cstone1983.homebrain.Screen.Settings) }) { Text("Settings") }
+    }
+}
+
+/** Three dots in the look's own colours, so the choice can be seen before it's picked. */
+@Composable
+private fun LookSwatch(look: String) {
+    val sets = when (look) {
+        Prefs.LOOK_SUNRISE -> listOf(SunriseColors)
+        Prefs.LOOK_LAGOON -> listOf(LagoonColors)
+        else -> listOf(SunriseColors, LagoonColors)
+    }
+    Row(Modifier.padding(end = 12.dp)) {
+        for (c in sets) for (col in listOf(c.heroBg, c.task.ink, c.event.ink)) {
+            Box(Modifier.padding(1.dp).size(14.dp).background(col, CircleShape).border(1.dp, c.navActiveBg, CircleShape))
+        }
     }
 }

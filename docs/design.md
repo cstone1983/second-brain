@@ -117,6 +117,27 @@ time uses `HOMEBRAIN_ALERT_TIME` (08:00). The date is `next_due`, else `date`, e
 manager, so they fire without a connection: a notification, or for an alarm a ringing full-screen
 alarm with Stop and Snooze. It refreshes every few hours, after edits and after a restart.
 
+### Places and place reminders
+`places` holds saved places: a name, an optional address, a spot (latitude, longitude) and a radius
+from 100 m to 2 km. The app adds them by address (the phone's geocoder) or from where the phone is.
+An alert rule can be `{kind: notify|alarm, when: arrive|leave, place: <place id>}` instead of a
+time; it fires the next time the phone enters or leaves that place, on or after the item's date
+(any time when it has none), once per date. `GET /alerts` also returns `places` and
+`place_alerts` (open items only); the app sets a geofence per place in use through Play services,
+which needs location "Allow all the time". The fired list lives on the phone.
+
+### Tasks
+`GET /tasks` lists open tasks, upkeep and agreements (and anything with a `next_due`) by due date,
+each with `due_on` and the places its reminders use, plus what was done in the last 14 days.
+`POST /entries/{id}/undone` takes back a mark done: it reopens a plain task, or for a recurring
+item removes the newest occurrence and puts `next_due` back from history. The app's Tasks tab
+uses both, with an Undo button after every tick.
+
+### Look
+The app has two colour schemes, Sunrise (warm and light) and Lagoon (dark and bright). Settings
+picks one, or follows the phone (Sunrise by day, Lagoon in dark mode). Settings also asks Android
+to leave the app out of battery optimization, so alarms and geofences aren't held back.
+
 ## Phases (as revised)
 
 1. Schema, history trigger, soft deletes, API core with Authentik tokens, `homebrain` CLI, compose

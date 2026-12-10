@@ -93,7 +93,7 @@ class AlertReceiver : BroadcastReceiver() {
     }
 }
 
-/** Sets the stored alerts again after a restart, an app update or a clock change, and makes
+/** Sets the stored alerts and geofences again after a restart, an app update or a clock change, and makes
  *  sure the background refresh is scheduled. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -101,6 +101,7 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED, "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" -> {
                 AlertScheduler(context).restore()
+                GeofenceManager(context).register()
                 AlertWorker.schedule(context)
             }
         }

@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
-enum class Tab { HOME, BROWSE, SEARCH }
+enum class Tab { HOME, TASKS, BROWSE, SEARCH }
 
 /** Screens pushed on top of a tab. [kind] is the API collection: entries, people, assets, attachments. */
 sealed class Screen {
@@ -33,7 +33,13 @@ sealed class Screen {
     data class Photo(val attachmentId: String, val title: String) : Screen()
     data object Settings : Screen()
     data object Setup : Screen()
+    data object Places : Screen()
+    /** Adding ([id] empty) or changing a saved place. */
+    data class PlaceEdit(val id: String) : Screen()
 }
+
+/** A snackbar line, with an optional button (e.g. Undo). */
+data class Msg(val text: String, val action: String = "", val onAction: () -> Unit = {})
 
 /** What a share from another app put in front of the capture box. */
 data class Shared(val text: String, val uri: Uri?, val mime: String)
@@ -57,6 +63,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var layout by mutableStateOf(prefs.layout)
         private set
+    var look by mutableStateOf(prefs.look)
+        private set
     var tab by mutableStateOf(Tab.HOME)
     val stack = mutableStateListOf<Screen>()
 
@@ -65,6 +73,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var timeline by mutableStateOf(Loaded())
         private set
     var spaces by mutableStateOf(Loaded())
+        private set
+    var tasks by mutableStateOf(Loaded())
+        private set
+    var places by mutableStateOf(Loaded())
+        private set
+    /** The place reminders set on this phone (from the last alert refresh), for the home screen. */
+    var placeAlerts by mutableStateOf<List<PlaceAlert>>(emptyList())
+        private set
+    var watchingPlaces by mutableStateOf(0)
         private set
     var searchQuery by mutableStateOf("")
     var searchResult by mutableStateOf(Loaded())
@@ -75,13 +92,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var me by mutableStateOf("")
         private set
 
-    private val messageChannel = Channel<String>(Channel.BUFFERED)
+    private val messageChannel = Channel<Msg>(Channel.BUFFERED)
     val messages = messageChannel.receiveAsFlow()
 
     val images = object : LruCache<String, ImageBitmap>(48) {}
 
+    init {
+        readPlaceAlerts()
+    }
+
     fun say(text: String) {
-        messageChannel.trySend(text)
+        messageChannel.trySend(Msg(text))
+    }
+
+    fun say(text: String, action: String, onAction: () -> Unit) {
+        messageChannel.trySend(Msg(text, action, onAction))
     }
 
     // --- navigation -----------------------------------------------------------------------------
@@ -101,6 +126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         tab = t
         when (t) {
             Tab.HOME -> refreshHome()
+            Tab.TASKS -> refreshTasks()
             Tab.BROWSE -> refreshSpaces()
             Tab.SEARCH -> Unit
         }
@@ -196,6 +222,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say("Set up with ${f.host}")
     }
 
+    fun chooseLook(v: String) {
+        prefs.look = v
+        look = prefs.look
+    }
+
     fun chooseLayout(v: String) {
         prefs.layout = v
         layout = prefs.layout
@@ -216,6 +247,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() {
         alerts.clear()
+        GeofenceManager(getApplication()).clear()
         AlertWorker.cancel(getApplication())
         auth.signOut()
         cache.clear()
@@ -224,6 +256,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         home = Loaded()
         timeline = Loaded()
         spaces = Loaded()
+        tasks = Loaded()
+        places = Loaded()
+        placeAlerts = emptyList()
+        watchingPlaces = 0
         searchResult = Loaded()
         stack.clear()
     }
@@ -294,6 +330,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load("spaces", spaces, { spaces = it }) { api.get("/spaces") }
     }
 
+    fun refreshTasks() = viewModelScope.launch {
+        load("tasks", tasks, { tasks = it }) { api.get("/tasks") }
+    }
+
+    fun refreshPlaces() = viewModelScope.launch {
+        load("places", places, { places = it }) { api.get("/places", mapOf("limit" to "500")) }
+    }
+
+    /** Whatever lists are on show, after a change. */
+    private fun refreshAfterChange() {
+        refreshHome()
+        if (tab == Tab.TASKS || tasks.data != null) refreshTasks()
+    }
+
     fun search(q: String) {
         searchQuery = q
         if (q.isBlank()) {
@@ -329,7 +379,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val r = block()
             onOk(r)
             if (done.isNotEmpty()) say(done)
-            refreshHome()
+            refreshAfterChange()
             syncAlerts()
         } catch (e: SignInRequired) {
             signedIn = false
@@ -341,9 +391,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun markDone(id: String, onOk: (JSONObject) -> Unit = {}) =
         act("", { r ->
             val next = r.s("next_due")
-            say(if (next.isNotEmpty()) "Done. Next one is due ${Dates.show(next)}" else "Marked done")
+            say(if (next.isNotEmpty()) "Done. Next one is due ${Dates.show(next)}" else "Marked done", "Undo") { undone(id, onOk) }
             onOk(r)
         }) { api.post("/entries/$id/done") }
+
+    /** Takes back a mark done: reopens it, or for a recurring item removes the newest occurrence. */
+    fun undone(id: String, onOk: (JSONObject) -> Unit = {}) = act("Put back", onOk) { api.post("/entries/$id/undone") }
+
+    /** Quick add from the Tasks tab: a task with a title and maybe a due date (yyyy-mm-dd). */
+    fun addTask(title: String, due: String, onOk: () -> Unit = {}) {
+        val t = title.trim()
+        if (t.isEmpty()) return
+        act("Added", { onOk() }) {
+            val body = JSONObject().put("title", t).put("type", "task")
+            if (due.isNotEmpty()) body.put("next_due", due)
+            api.post("/entries", body)
+        }
+    }
+
+    // --- places -----------------------------------------------------------------------------------
+
+    /** Adds ([id] empty) or changes a saved place, then refreshes the geofences. */
+    fun savePlace(id: String, name: String, address: String, lat: Double, lon: Double, radius: Int, onOk: () -> Unit) =
+        viewModelScope.launch {
+            try {
+                val body = JSONObject().put("name", name.trim()).put("address", address.trim())
+                    .put("latitude", lat).put("longitude", lon).put("radius_m", radius)
+                if (id.isEmpty()) api.post("/places", body) else api.patch("/places/$id", body)
+                say("Place saved")
+                refreshPlaces()
+                syncAlerts()
+                onOk()
+            } catch (e: SignInRequired) {
+                signedIn = false
+            } catch (e: Exception) {
+                say(e.message ?: "Couldn't save the place")
+            }
+        }
+
+    fun deletePlace(id: String, onOk: () -> Unit) = viewModelScope.launch {
+        try {
+            api.post("/places/$id/delete")
+            say("Place removed", "Undo") {
+                viewModelScope.launch {
+                    try {
+                        api.post("/places/$id/restore")
+                        refreshPlaces()
+                        syncAlerts()
+                    } catch (e: Exception) {
+                        say(e.message ?: "Couldn't put it back")
+                    }
+                }
+            }
+            refreshPlaces()
+            syncAlerts()
+            onOk()
+        } catch (e: SignInRequired) {
+            signedIn = false
+        } catch (e: Exception) {
+            say(e.message ?: "Couldn't remove the place")
+        }
+    }
 
     // --- alerts -----------------------------------------------------------------------------------
 
@@ -356,11 +464,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val n = refreshAlerts(getApplication(), api)
             alertCount = n
+            readPlaceAlerts()
             if (report) say(if (n == 1) "1 alert set for the next 45 days" else "$n alerts set for the next 45 days")
         } catch (e: SignInRequired) {
             signedIn = false
         } catch (e: Exception) {
             if (report) say("Couldn't get the alerts: " + (e.message ?: "no connection") + ". The ones already set still ring.")
+        }
+    }
+
+    /** The phone's stored place reminders (they still work offline). */
+    fun readPlaceAlerts() {
+        val g = GeofenceManager(getApplication())
+        placeAlerts = g.alerts
+        watchingPlaces = g.watching
+    }
+
+    /** Sets the geofences again, e.g. once location is allowed all the time. */
+    fun rewatchPlaces() {
+        GeofenceManager(getApplication()).register()
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(1500)
+            readPlaceAlerts()
         }
     }
 
