@@ -34,7 +34,11 @@ class Prefs(context: Context) {
 
     var authBlob: String?
         get() = p.getString("auth", null)
-        set(v) = p.edit().apply { if (v == null) remove("auth") else putString("auth", v) }.apply()
+        // commit, not apply: Authentik retires the old refresh token the moment it hands out a new
+        // one, so the new one must be on disk before the process can be stopped (update, cleanup).
+        set(v) {
+            p.edit().apply { if (v == null) remove("auth") else putString("auth", v) }.commit()
+        }
 
     val configured: Boolean
         get() = serverUrl.startsWith("https://") && issuer.startsWith("https://") && clientId.isNotBlank()
