@@ -43,7 +43,7 @@ import urllib.request
 ACTIONS = {
     # action: (help, needs stdin)
     "home": ("What needs attention: counts, overdue, due soon, needs_chris, unreviewed. {days?}", False),
-    "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, alerts?, tags?, review_status?}. alerts: null = default, \"off\", or a list of {kind: notify|alarm, days_before, time?: \"HH:MM\"}, {kind, on: \"YYYY-MM-DD\", time?} (a set day, works with no date) or {kind: notify|alarm, when: arrive|leave, place: <place id>}. Add {\"kind\": \"person\"|\"asset\"} for people/assets, or {\"kind\": \"place\", name, latitude, longitude, radius_m? (100-2000, default 150), address?} for a saved place.", True),
+    "add": ("Add an entry. {title, body?, type?, area?, property?, date?, date_from?, date_to?, date_status?, next_due?, lead_days?, recurrence?, alerts?, tags?, review_status?}. alerts: null = default, \"off\", or a list of {kind: notify|alarm, days_before, time?: \"HH:MM\"}, {kind, on: \"YYYY-MM-DD\", time?} (a set day, works with no date) or {kind: notify|alarm, when: arrive|leave, place: <place id>}. Add {\"kind\": \"person\"|\"asset\"} for people/assets (asset fields: name, brand, model, serial, category, location, property, purchase_date, purchase_price, bought_from, install_date, warranty_end, warranty_alerts, notes), or {\"kind\": \"place\", name, latitude, longitude, radius_m? (100-2000, default 150), address?} for a saved place.", True),
     "update": ("Change fields. {id, kind?, ...fields}", True),
     "get": ("One item with links, attachments and history. {id, kind?, include_deleted?, preview?, preview_size?}. preview: true adds \"preview\": {mime_type, width, height, data_base64} to the image attachment (or to each image attachment of an entry, person or asset), a JPEG made from the original, long side preview_size px (default 1024, max 2048; use ~1600 to read small print). Failed previews are null with preview_error. Read-only.", True),
     "search": ("Full-text search over everything. {q, kinds?: [entry, person, asset, attachment], limit?}", True),
@@ -51,6 +51,8 @@ ACTIONS = {
     "due": ("Overdue, due soon and upcoming events. {days?}", False),
     "done": ("Mark done; recurring items schedule the next one. {id, done_on?, note?}", True),
     "undone": ("Take back the last mark done (reopens it, or removes the newest occurrence of a recurring item). {id}", True),
+    "plans": ("Maintenance plan packs (spring, fall, year-round) and which of their items are already added.", False),
+    "plan-add": ("Add a pack's items as repeating maintenance tasks, skipping ones already there. {pack, items?: [item keys], property?}", True),
     "link": ("Link two items. {from_type, from_id, to_type, to_id, kind?}", True),
     "unlink": ("Remove a link. {id}", True),
     "tag": ("Add/remove tags. {id, kind?, add?: [..], remove?: [..]}", True),
@@ -261,6 +263,14 @@ def run(action, d, cfg):
         return api(cfg, "POST", "/entries/%s/done" % need_id(d), d)
     if action == "undone":
         return api(cfg, "POST", "/entries/%s/undone" % need_id(d), {})
+    if action == "plans":
+        return api(cfg, "GET", "/plans")
+    if action == "plan-add":
+        pack = d.get("pack")
+        if not pack:
+            fail("pack is required (spring, fall or year-round)")
+        return api(cfg, "POST", "/plans/%s/add" % urllib.parse.quote(str(pack), safe=""),
+                   {"items": d.get("items"), "property": d.get("property")})
     if action == "link":
         return api(cfg, "POST", "/links", d)
     if action == "unlink":

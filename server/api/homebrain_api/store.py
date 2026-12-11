@@ -51,6 +51,8 @@ def get(cur, table, row_id, include_deleted=False):
 def create(cur, table, data, actor, defaults=None):
     values = dict(defaults or {})
     values.update(fields.clean(table, data, partial=False))
+    if values.get("warranty_alerts", True) is None:
+        values.pop("warranty_alerts")  # null means "leave the default" (on)
     if table == "entries" and not (values.get("title") or values.get("body")):
         raise Invalid("an entry needs a title or a body")
     if values.get("date_from") and values.get("date_to") and values["date_from"] > values["date_to"]:
@@ -73,6 +75,8 @@ def update(cur, table, row_id, data, actor):
     """Partial update. claude-review may not change a field Chris set by hand: those fields are
     refused with a Conflict naming them, and nothing is written."""
     changes = fields.clean(table, data, partial=True)
+    if "warranty_alerts" in changes and changes["warranty_alerts"] is None:
+        changes.pop("warranty_alerts")
     q = sql.SQL("SELECT * FROM {} WHERE id = %s AND deleted_at IS NULL FOR UPDATE").format(_ident(table))
     cur.execute(q, (row_id,))
     current = _row(cur.fetchone())

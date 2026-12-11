@@ -204,6 +204,19 @@ def tags_of(v, field="tags"):
     return out
 
 
+def _bool(v, field):
+    if v is None or v == "":
+        return None
+    if isinstance(v, bool):
+        return v
+    s = str(v).strip().lower()
+    if s in ("true", "yes", "on", "1"):
+        return True
+    if s in ("false", "no", "off", "0"):
+        return False
+    raise Invalid("%s must be true or false" % field)
+
+
 def _uuid(v, field):
     if v is None or v == "":
         return None
@@ -254,6 +267,12 @@ ASSET = {
     "serial": lambda v, f: _text(v, f, 200),
     "install_date": _date,
     "warranty_end": _date,
+    "warranty_alerts": _bool,
+    "brand": lambda v, f: _text(v, f, 200),
+    "category": lambda v, f: _text(v, f, 100),
+    "purchase_date": _date,
+    "purchase_price": _float_range(0, 9999999999),
+    "bought_from": lambda v, f: _text(v, f, 200),
     "manual_attachment_id": _uuid,
     "notes": lambda v, f: _text(v, f, 100000),
     "review_status": _enum(REVIEW),

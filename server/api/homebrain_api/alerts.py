@@ -116,3 +116,49 @@ def place_list(places):
     return [{"id": str(p["id"]), "name": p.get("name") or "", "address": p.get("address") or "",
              "latitude": p["latitude"], "longitude": p["longitude"], "radius_m": int(p.get("radius_m") or 150)}
             for p in places if not p.get("deleted_at")]
+
+
+WARRANTY_DAYS = (90, 30)
+
+
+def _long_date(d):
+    return "%s %d, %d" % (d.strftime("%b"), d.day, d.year)
+
+
+def warranty(assets, now, days, default_time="08:00"):
+    """Notifications 90 and 30 days before each appliance's warranty ends, for assets with a
+    warranty_end and warranty_alerts on. The phone opens the asset: entry_id is "asset:<id>"."""
+    out = []
+    end_of_window = now + dt.timedelta(days=days)
+    for a in assets:
+        if a.get("deleted_at") or a.get("warranty_alerts") is False:
+            continue
+        end = a.get("warranty_end")
+        if not end:
+            continue
+        if not isinstance(end, dt.date):
+            try:
+                end = dt.date.fromisoformat(str(end)[:10])
+            except ValueError:
+                continue
+        for before in WARRANTY_DAYS:
+            day = end - dt.timedelta(days=before)
+            at = dt.datetime.combine(day, _time(None, default_time), tzinfo=now.tzinfo)
+            if not (now <= at < end_of_window):
+                continue
+            out.append({
+                "key": "asset:%s|warranty|%d|%s" % (a["id"], before, end.isoformat()),
+                "entry_id": "asset:%s" % a["id"],
+                "item_kind": "assets",
+                "item_id": str(a["id"]),
+                "title": "%s warranty" % (a.get("name") or "Appliance"),
+                "property": a.get("property"),
+                "type": "warranty",
+                "kind": "notify",
+                "at": at.isoformat(),
+                "target": end.isoformat(),
+                "days_before": before,
+                "on": None,
+                "label": "Warranty ends in %d days, on %s" % (before, _long_date(end)),
+            })
+    return out

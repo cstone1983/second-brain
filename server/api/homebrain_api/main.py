@@ -16,7 +16,7 @@ from fastapi import Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from . import __version__, alerts, db, discovery, messages, store
+from . import __version__, alerts, db, discovery, messages, plans, store
 from .auth import Principal, need, principal
 from .config import settings
 from .fields import Invalid, LINK_TYPES, TABLE_OF
@@ -196,6 +196,27 @@ def tasks(done_days: int = Query(14, ge=0, le=365), p: Principal = Depends(need(
         return ok(store.tasks(cur, done_days))
 
 
+@app.get("/plans")
+def plan_packs(p: Principal = Depends(need("read"))):
+    """Ready-made maintenance packs (spring, fall, year-round), each item marked with the id of
+    the entry made from it if it has been added."""
+    with db.read() as cur:
+        return ok(plans.listing(cur, today()))
+
+
+@app.post("/plans/{pack}/add")
+def plan_add(pack: str, data: dict = Body(default={}), p: Principal = Depends(need("write"))):
+    """Adds a pack's items as repeating maintenance tasks, skipping ones already added.
+    {items?: [item keys], property?}"""
+    data = data or {}
+    keys = data.get("items")
+    if keys is not None and not (isinstance(keys, list) and all(isinstance(k, str) for k in keys)):
+        raise Invalid("items must be a list of item keys")
+    prop = data.get("property")
+    with db.tx(p.actor) as cur:
+        return ok(plans.add(cur, pack, p.actor, today(), keys, prop))
+
+
 @app.get("/alerts")
 def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(need("read"))):
     """Notifications and alarms for the phone to schedule itself, soonest first, plus the saved
@@ -217,6 +238,16 @@ def phone_alerts(days: int = Query(30, ge=1, le=120), p: Principal = Depends(nee
         out["alerts"] = alerts.upcoming(rows, now, days, settings.alert_time)
     except Exception:
         log.exception("alerts failed")
+        out["errors"].append(traceback.format_exc())
+    try:
+        with db.read() as cur:
+            cur.execute("""SELECT * FROM assets WHERE deleted_at IS NULL AND warranty_alerts
+                            AND warranty_end >= %s::date""", (now.date(),))
+            assets = [store._row(r) for r in cur.fetchall()]
+        out["alerts"] = sorted(out["alerts"] + alerts.warranty(assets, now, days, settings.alert_time),
+                               key=lambda a: (a["at"], a["title"]))
+    except Exception:
+        log.exception("warranty alerts failed")
         out["errors"].append(traceback.format_exc())
     try:
         with db.read() as cur:
