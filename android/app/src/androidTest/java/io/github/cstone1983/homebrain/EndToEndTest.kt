@@ -134,6 +134,29 @@ class EndToEndTest {
     }
 
     @Test
+    fun maintenancePlanAndWarrantyAlert(): Unit = runBlocking {
+        val api = api()
+        // one item of the year-round pack becomes a repeating task
+        val r = api.post("/plans/year-round/add", JSONObject().put("items", org.json.JSONArray().put("yr-smoke-co")))
+        assertEquals(1, r.optJSONArray("added").objects().size + r.optJSONArray("skipped").let { it?.length() ?: 0 })
+        val pack = api.get("/plans").optJSONArray("packs").objects().first { it.s("key") == "year-round" }
+        val item = pack.optJSONArray("items").objects().first { it.s("key") == "yr-smoke-co" }
+        assertTrue(item.s("added").isNotEmpty())
+        assertEquals("Every 6 months", io.github.cstone1983.homebrain.ui.repeatLabel(item.s("recurrence")))
+
+        // an appliance whose warranty ends in 40 days gets its 30-day reminder; opening it goes to the appliance
+        val end = java.time.LocalDate.now().plusDays(40).toString()
+        val asset = api.post("/assets", JSONObject().put("name", "E2E dishwasher").put("brand", "Acme")
+            .put("purchase_price", 499.5).put("warranty_end", end))
+        val mine = PhoneAlert.listFrom(api.get("/alerts", mapOf("days" to "45")).optJSONArray("alerts"))
+            .filter { it.entryId == PhoneAlert.ASSET_PREFIX + asset.s("id") }
+        assertEquals(1, mine.size)
+        assertTrue(mine.first().isAsset)
+        assertTrue(mine.first().whenText, mine.first().whenText.startsWith("Warranty ends in 30 days"))
+        api.post("/assets/${asset.s("id")}/delete")
+    }
+
+    @Test
     fun badTokenAsksForSignIn() = runBlocking {
         try {
             Api({ server }) { "not-a-token" }.get("/home")

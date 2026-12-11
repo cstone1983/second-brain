@@ -226,15 +226,23 @@ fun SpacesList(vm: AppViewModel) {
                 supportingContent = { if (p.s("relationship").isNotEmpty()) Text(p.s("relationship")) },
             )
         }
-        item { SectionHeader("Things", assets.size) }
+        item { SectionHeader("Appliances and things", assets.size) }
+        item {
+            TextButton(onClick = { vm.open(Screen.AssetEdit("")) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Text("Add an appliance: model, serial, receipt and warranty")
+            }
+        }
         items(assets, key = { "t" + it.s("id") }) { a ->
+            val w = warrantyStatus(a)
             ListItem(
                 modifier = Modifier.clickable { vm.open(Screen.Item("assets", a.s("id"))) },
                 headlineContent = { Text(a.s("name")) },
                 supportingContent = {
-                    val line = listOf(a.s("model"), a.s("location")).filter { it.isNotEmpty() }.joinToString(" · ")
+                    val line = listOf(listOf(a.s("brand"), a.s("model")).filter { it.isNotEmpty() }.joinToString(" "), a.s("location"))
+                        .filter { it.isNotEmpty() }.joinToString(" · ")
                     if (line.isNotEmpty()) Text(line)
                 },
+                trailingContent = if (w != null && !w.first.startsWith("Under")) { { Pill(w.first.removePrefix("Warranty ").replaceFirstChar { it.uppercase() }, w.second) } } else null,
             )
         }
     }

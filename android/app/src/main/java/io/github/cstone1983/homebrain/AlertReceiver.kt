@@ -27,7 +27,7 @@ class AlertReceiver : BroadcastReceiver() {
             }
             ACTION_DONE -> {
                 nm.cancel(notificationId(alert))
-                DoneWorker.enqueue(context, alert.entryId)
+                if (!alert.isAsset) DoneWorker.enqueue(context, alert.entryId)
             }
         }
     }
@@ -82,8 +82,9 @@ class AlertReceiver : BroadcastReceiver() {
             } else {
                 b.setCategory(NotificationCompat.CATEGORY_REMINDER)
                     .setAutoCancel(true)
-                    .addAction(0, "Mark done", action(ctx, a, ACTION_DONE, 3))
-                    .addAction(0, "Snooze $SNOOZE_MINUTES min", action(ctx, a, ACTION_SNOOZE, 2))
+                // A warranty reminder is about an appliance, which has nothing to mark done.
+                if (!a.isAsset) b.addAction(0, "Mark done", action(ctx, a, ACTION_DONE, 3))
+                b.addAction(0, "Snooze $SNOOZE_MINUTES min", action(ctx, a, ACTION_SNOOZE, 2))
             }
             val n = b.build()
             // Alarms keep sounding until they are stopped, snoozed or opened.

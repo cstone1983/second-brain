@@ -36,6 +36,10 @@ sealed class Screen {
     data object Places : Screen()
     /** Adding ([id] empty) or changing a saved place. */
     data class PlaceEdit(val id: String) : Screen()
+    /** Ready-made maintenance checklists (spring, fall, year-round). */
+    data object Plans : Screen()
+    /** Adding ([id] empty) or changing an appliance record. */
+    data class AssetEdit(val id: String) : Screen()
 }
 
 /** A snackbar line, with an optional button (e.g. Undo). */
@@ -398,14 +402,56 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Takes back a mark done: reopens it, or for a recurring item removes the newest occurrence. */
     fun undone(id: String, onOk: (JSONObject) -> Unit = {}) = act("Put back", onOk) { api.post("/entries/$id/undone") }
 
-    /** Quick add from the Tasks tab: a task with a title and maybe a due date (yyyy-mm-dd). */
-    fun addTask(title: String, due: String, onOk: () -> Unit = {}) {
+    /** Quick add from the Tasks tab: a task with a title, maybe a due date (yyyy-mm-dd) and maybe how often
+     *  it repeats ("3 months"), counted from when it's ticked done. */
+    fun addTask(title: String, due: String, repeat: String = "", onOk: () -> Unit = {}) {
         val t = title.trim()
         if (t.isEmpty()) return
-        act("Added", { onOk() }) {
-            val body = JSONObject().put("title", t).put("type", "task")
+        act(if (repeat.isNotEmpty()) "Added. It repeats every $repeat" else "Added", { onOk() }) {
+            val body = JSONObject().put("title", t).put("type", if (repeat.isNotEmpty()) "maintenance" else "task")
             if (due.isNotEmpty()) body.put("next_due", due)
+            if (repeat.isNotEmpty()) body.put("recurrence", repeat)
             api.post("/entries", body)
+        }
+    }
+
+    // --- maintenance plans ------------------------------------------------------------------------
+
+    /** Adds the picked items of a ready-made pack as repeating tasks. [onDone] says whether it worked. */
+    fun addPlan(pack: String, items: List<String>, onDone: (Boolean) -> Unit = {}) = viewModelScope.launch {
+        try {
+            val r = api.post("/plans/$pack/add", JSONObject().put("items", org.json.JSONArray(items)))
+            val n = r.optJSONArray("added")?.length() ?: 0
+            say(if (n == 1) "Added 1 repeating task" else "Added $n repeating tasks")
+            refreshAfterChange()
+            syncAlerts()
+            onDone(true)
+        } catch (e: SignInRequired) {
+            signedIn = false
+            onDone(false)
+        } catch (e: Exception) {
+            say(e.message ?: "Couldn't add those")
+            onDone(false)
+        }
+    }
+
+    // --- appliances -------------------------------------------------------------------------------
+
+    /** Adds ([id] empty) or changes an appliance record; [onOk] gets its id. [onDone] runs either way. */
+    fun saveAsset(id: String, body: JSONObject, onDone: () -> Unit = {}, onOk: (String) -> Unit) = viewModelScope.launch {
+        try {
+            val r = if (id.isEmpty()) api.post("/assets", body) else if (body.length() > 0) api.patch("/assets/$id", body) else JSONObject()
+            say("Saved")
+            onDone()
+            onOk(r.s("id").ifEmpty { id })
+            refreshSpaces()
+            syncAlerts()
+        } catch (e: SignInRequired) {
+            signedIn = false
+            onDone()
+        } catch (e: Exception) {
+            say(e.message ?: "Couldn't save it")
+            onDone()
         }
     }
 
@@ -500,12 +546,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         say("It goes off in $seconds seconds")
     }
 
-    /** From a notification: shows that item. */
+    /** From a notification: shows that item. A warranty reminder's id is "asset:<id>" and opens the appliance. */
     fun openEntry(id: String) {
         if (id.isEmpty() || id == TEST_ENTRY) return
         stack.clear()
         tab = Tab.HOME
-        open(Screen.Item("entries", id))
+        if (id.startsWith(PhoneAlert.ASSET_PREFIX)) open(Screen.Item("assets", id.removePrefix(PhoneAlert.ASSET_PREFIX)))
+        else open(Screen.Item("entries", id))
     }
 
     // --- capture ----------------------------------------------------------------------------------

@@ -27,6 +27,8 @@ data class PhoneAlert(
     val label: String = "",
 ) {
     val isAlarm: Boolean get() = kind == KIND_ALARM
+    /** A warranty reminder: about an appliance, so it opens that and has no Mark done. */
+    val isAsset: Boolean get() = entryId.startsWith(ASSET_PREFIX)
 
     /** What the notification says under the title, e.g. "Due tomorrow" or "Today". */
     val whenText: String
@@ -43,6 +45,7 @@ data class PhoneAlert(
     companion object {
         const val KIND_NOTIFY = "notify"
         const val KIND_ALARM = "alarm"
+        const val ASSET_PREFIX = "asset:"
 
         /** From the API's list (with "at" as an ISO time with offset) or from the phone's own copy. */
         fun fromJson(o: JSONObject): PhoneAlert? = try {

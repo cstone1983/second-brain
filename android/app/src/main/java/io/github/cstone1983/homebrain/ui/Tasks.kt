@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
@@ -76,6 +77,12 @@ fun TasksScreen(vm: AppViewModel) {
             }
         }
         item { QuickAdd(vm) }
+        if (filter == FILTER_ALL) item {
+            TextButton(onClick = { vm.open(Screen.Plans) }, modifier = Modifier.padding(horizontal = 8.dp)) {
+                Icon(Icons.Filled.Build, contentDescription = null, modifier = Modifier.size(18.dp).padding(end = 4.dp))
+                Text("Add a maintenance plan: spring, fall and year-round checklists")
+            }
+        }
 
         val overdue = shown.filter { d -> dueOf(d)?.isBefore(today) == true }
         val dueToday = shown.filter { dueOf(it) == today }
@@ -170,12 +177,14 @@ fun TaskRow(e: JSONObject, onOpen: () -> Unit, onTick: () -> Unit, done: Boolean
 private fun QuickAdd(vm: AppViewModel) {
     var title by rememberSaveable { mutableStateOf("") }
     var due by rememberSaveable { mutableStateOf("") }
+    var repeat by rememberSaveable { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     val today = LocalDate.now()
     val add = {
-        vm.addTask(title, due) {
+        vm.addTask(title, due, repeat) {
             title = ""
             due = ""
+            repeat = ""
         }
     }
     Surface(
@@ -207,7 +216,9 @@ private fun QuickAdd(vm: AppViewModel) {
                 FilterChip(selected = picked, onClick = { picking = true }, shape = RoundedPill,
                     leadingIcon = { Icon(Icons.Filled.DateRange, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text(if (picked) Dates.show(due) else "Pick a date") },
-                    trailingIcon = if (picked) { { Icon(Icons.Filled.Close, contentDescription = "Clear date", modifier = Modifier.size(16.dp)) } } else null)
+                    trailingIcon = if (picked) { { Icon(Icons.Filled.Close, contentDescription = "Clear date", modifier = Modifier.size(16.dp)) } } else null,
+                    modifier = Modifier.padding(end = 6.dp))
+                RepeatChip(repeat, { repeat = it })
             }
         }
     }

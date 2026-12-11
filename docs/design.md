@@ -93,7 +93,9 @@ Requirements tables, plus the fields the design review added.
   (chat, app, telegram, n8n, folder), `review_status`, `review_question`, `tags` (text[]),
   `field_sources` (JSONB), timestamps, `deleted_at`.
 - **people, assets:** as in the requirements, plus `property` on assets, `tags`, review fields and
-  `deleted_at`.
+  `deleted_at`. Assets double as appliance records: `brand`, `model`, `serial`, `category`,
+  `location`, `purchase_date`, `purchase_price`, `bought_from`, `install_date`, `warranty_end` and
+  `warranty_alerts` (default true). A receipt is an attachment on the asset described "Receipt".
 - **attachments:** as in the requirements, plus `original_name`, `source`, `extraction_status`,
   review fields; a duplicate checksum returns the existing attachment.
 - **links:** `from_type/from_id → to_type/to_id`, `kind`.
@@ -107,6 +109,21 @@ Requirements tables, plus the fields the design review added.
 Marking a recurring entry done records the completed occurrence as its own entry (status done,
 dated the day it was done, linked `occurrence of`), then moves the original's `next_due` forward by
 `recurrence` from the done date. The maintenance log is the list of occurrences.
+The app sets `recurrence` with a picker: doesn't repeat, every month, 3 months, 6 months, every year,
+or a custom count of days, weeks, months or years.
+
+### Maintenance plans
+`GET /plans` lists ready-made packs (spring, fall, year-round), each item with its title, how often it
+repeats, its first due date (spring items from mid April, fall from October, year-round from the 1st
+of next month) and the id of the entry made from it, if any. `POST /plans/{pack}/add` with
+`{items?: [keys], property?}` adds the picked items as repeating maintenance entries tagged `plan`
+and `plan:<pack>` with a 7-day reminder lead, skipping ones already added. The app's Tasks tab opens
+the packs with every item not yet added ticked.
+
+### Warranty reminders
+`GET /alerts` also lists a notification 90 days and 30 days before each live asset's `warranty_end`
+(unless `warranty_alerts` is false), at the usual alert time. Their `entry_id` is `asset:<id>`; the
+phone opens the appliance from them and offers no Mark done.
 
 ### Alerts on the phone
 Each entry has an `alerts` list. Left empty (null) it gets the default: a notification `lead_days`

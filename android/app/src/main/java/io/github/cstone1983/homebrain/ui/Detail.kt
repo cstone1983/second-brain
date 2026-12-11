@@ -35,7 +35,8 @@ import org.json.JSONObject
 private val FIELDS = mapOf(
     "people" to listOf("relationship" to "Relationship", "phone" to "Phone", "email" to "Email", "notes" to "Notes"),
     "assets" to listOf(
-        "model" to "Model", "serial" to "Serial", "location" to "Location", "property" to "Place",
+        "brand" to "Brand", "model" to "Model", "serial" to "Serial", "category" to "Kind", "location" to "Location",
+        "property" to "Place", "purchase_date" to "Bought", "purchase_price" to "Price", "bought_from" to "Bought from",
         "install_date" to "Installed", "warranty_end" to "Warranty until", "notes" to "Notes",
     ),
     "attachments" to listOf(
@@ -85,6 +86,8 @@ private fun ItemBody(vm: AppViewModel, screen: Screen.Item, data: JSONObject, on
     val scope = rememberCoroutineScope()
     val target = TARGET_FIELD[kind]
     val camera = rememberCamera { f -> if (target != null) vm.capturePhoto(f, "", target, screen.id) }
+    val receiptCamera = rememberCamera { f -> vm.capturePhoto(f, "Receipt", "asset_id", screen.id) }
+    val receipt = if (kind == "assets") attachments.firstOrNull { it.s("description").trim().equals("receipt", ignoreCase = true) } else null
 
     fun openAttachment(a: JSONObject) {
         if (a.s("mime_type").startsWith("image/")) {
@@ -110,6 +113,15 @@ private fun ItemBody(vm: AppViewModel, screen: Screen.Item, data: JSONObject, on
                     val line = entryLine(item)
                     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (kind == "assets") {
+                    val line = listOf(item.s("brand"), item.s("model")).filter { it.isNotEmpty() }.joinToString(" ")
+                    if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val w = warrantyStatus(item)
+                    if (w != null) Row(Modifier.padding(top = 6.dp)) {
+                        Pill(w.first, w.second, Modifier.padding(end = 6.dp))
+                        if (item.has("warranty_alerts") && !item.optBoolean("warranty_alerts", true)) Pill("Reminders off", hb.event)
+                    }
+                }
                 when (item.s("review_status")) {
                     "unreviewed" -> Text("Unreviewed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                     "needs_chris" -> Text("Needs you", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
@@ -128,6 +140,11 @@ private fun ItemBody(vm: AppViewModel, screen: Screen.Item, data: JSONObject, on
                     Button(onClick = { vm.markDone(screen.id) { onChanged() } }, modifier = Modifier.padding(4.dp)) { Text("Mark done") }
                 }
                 if (kind == "entries") OutlinedButton(onClick = { editing = true }, modifier = Modifier.padding(4.dp)) { Text("Edit") }
+                if (kind == "assets") OutlinedButton(onClick = { vm.open(Screen.AssetEdit(screen.id)) }, modifier = Modifier.padding(4.dp)) { Text("Edit") }
+                if (receipt != null) OutlinedButton(onClick = { openAttachment(receipt) }, modifier = Modifier.padding(4.dp)) { Text("Open receipt") }
+                if (kind == "assets") OutlinedButton(onClick = receiptCamera, modifier = Modifier.padding(4.dp)) {
+                    Text(if (receipt == null) "Add receipt photo" else "Add another receipt")
+                }
                 if (item.s("review_status").let { it.isNotEmpty() && it != "reviewed" }) {
                     OutlinedButton(onClick = {
                         vm.act("Marked reviewed", { onChanged() }) {
@@ -149,7 +166,13 @@ private fun ItemBody(vm: AppViewModel, screen: Screen.Item, data: JSONObject, on
         if (kind == "entries" && item.s("deleted_at").isEmpty()) item { AlertsSection(vm, item, onChanged) }
         for ((key, label) in FIELDS[kind] ?: emptyList()) {
             val v = item.s(key)
-            if (v.isNotEmpty()) item(key = "f$key") { Fact(label, if (key.endsWith("_at") || key.endsWith("date") || key == "warranty_end") Dates.show(v) else v) }
+            if (v.isNotEmpty()) item(key = "f$key") {
+                Fact(label, when {
+                    key.endsWith("_at") || key.endsWith("date") || key == "warranty_end" -> Dates.show(v)
+                    key == "purchase_price" -> money(v)
+                    else -> v
+                })
+            }
         }
         val tags = item.optJSONArray("tags").strings()
         if (tags.isNotEmpty()) item { Fact("Tags", tags.joinToString(", ")) }
@@ -251,8 +274,9 @@ private fun EntryFacts(e: JSONObject) {
 @Composable
 private fun EditEntryDialog(e: JSONObject, onClose: () -> Unit, onSave: (JSONObject) -> Unit) {
     val fields = listOf("title" to "Title", "body" to "Notes", "area" to "Area", "date" to "Date (YYYY-MM-DD)",
-        "next_due" to "Next due (YYYY-MM-DD)", "recurrence" to "Repeats (e.g. 6 months)")
+        "next_due" to "Next due (YYYY-MM-DD)")
     val values = remember { mutableStateMapOf<String, String>().apply { fields.forEach { (k, _) -> put(k, e.s(k)) } } }
+    var repeat by remember { mutableStateOf(e.s("recurrence")) }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Edit") },
@@ -268,6 +292,13 @@ private fun EditEntryDialog(e: JSONObject, onClose: () -> Unit, onSave: (JSONObj
                         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     )
                 }
+                item(key = "repeat") {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        Text("Repeats, counted from when you tick it done", style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        RepeatChip(repeat, { repeat = it })
+                    }
+                }
             }
         },
         confirmButton = {
@@ -278,6 +309,8 @@ private fun EditEntryDialog(e: JSONObject, onClose: () -> Unit, onSave: (JSONObj
                     if (v == e.s(k)) continue
                     if (v.isEmpty() && k !in setOf("title", "body")) out.put(k, JSONObject.NULL) else out.put(k, v)
                 }
+                val r = repeat.trim()
+                if (r != e.s("recurrence")) out.put("recurrence", if (r.isEmpty()) JSONObject.NULL else r)
                 onSave(out)
             }) { Text("Save") }
         },

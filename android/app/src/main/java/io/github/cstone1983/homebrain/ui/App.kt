@@ -63,6 +63,8 @@ private fun Root(vm: AppViewModel) {
         Screen.Setup -> "Find Home Brain"
         Screen.Places -> "Places"
         is Screen.PlaceEdit -> if (top.id.isEmpty()) "Add a place" else "Change place"
+        Screen.Plans -> "Maintenance plans"
+        is Screen.AssetEdit -> if (top.id.isEmpty()) "Add an appliance" else "Change appliance"
         null -> when {
             !vm.configured -> "Set up Home Brain"
             !vm.signedIn -> ""
@@ -129,6 +131,8 @@ private fun Root(vm: AppViewModel) {
                 top is Screen.Item -> ItemScreen(vm, top)
                 top is Screen.Filtered -> FilteredScreen(vm, top)
                 top is Screen.Photo -> PhotoScreen(vm, top)
+                top is Screen.Plans -> PlansScreen(vm)
+                top is Screen.AssetEdit -> AssetEditScreen(vm, top)
                 vm.tab == Tab.TASKS -> TasksScreen(vm)
                 vm.tab == Tab.BROWSE -> SpacesList(vm)
                 vm.tab == Tab.SEARCH -> SearchScreen(vm)
