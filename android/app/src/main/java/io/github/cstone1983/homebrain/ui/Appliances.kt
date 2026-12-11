@@ -41,6 +41,7 @@ private val TEXT_FIELDS = listOf(
 private val DATE_FIELDS = listOf("purchase_date" to "Bought on", "warranty_end" to "Warranty ends", "install_date" to "Installed on")
 
 /** Where a warranty stands, for a pill on the appliance: text and how loud it should be. */
+@Composable
 fun warrantyStatus(a: JSONObject, today: LocalDate = LocalDate.now()): Pair<String, Tint>? {
     val end = Dates.parse(a.s("warranty_end")) ?: return null
     val days = ChronoUnit.DAYS.between(today, end)
