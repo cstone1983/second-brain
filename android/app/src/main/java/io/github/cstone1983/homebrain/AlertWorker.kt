@@ -21,7 +21,7 @@ private suspend fun <T> withBackgroundApi(ctx: Context, block: suspend (Api) -> 
     val auth = AuthManager(ctx, prefs)
     try {
         if (!auth.signedIn) return null
-        return block(Api({ prefs.serverUrl }) { auth.token() })
+        return block(Api({ prefs.serverUrl }) { force -> auth.token(force) })
     } finally {
         auth.dispose()
     }

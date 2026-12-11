@@ -54,7 +54,7 @@ data class Loaded(val data: JSONObject? = null, val offlineSince: Long = 0, val 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     val prefs = Prefs(app)
     val auth = AuthManager(app, prefs)
-    val api = Api({ prefs.serverUrl }) { auth.token() }
+    val api = Api({ prefs.serverUrl }) { force -> auth.token(force) }
     private val outbox = Outbox(File(app.filesDir, "outbox"))
     private val sender = Sender(api, outbox)
     private val cache = Cache(File(app.filesDir, "cache"))

@@ -19,7 +19,7 @@ class ApiException(val code: Int, message: String) : IOException(message)
 
 /** Talks to the Home Brain API. [baseUrl] is read on every call so a changed setting applies at
  *  once; [token] gives a fresh access token (or throws [SignInRequired]). */
-class Api(private val baseUrl: () -> String, private val token: suspend () -> String) {
+class Api(private val baseUrl: () -> String, private val token: suspend (force: Boolean) -> String) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -52,11 +52,16 @@ class Api(private val baseUrl: () -> String, private val token: suspend () -> St
     }
 
     suspend fun bytes(path: String): ByteArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(url(path)).header("Authorization", "Bearer " + token()).build()
-        http.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw ApiException(r.code, "HTTP ${r.code}")
-            r.body?.bytes() ?: ByteArray(0)
+        for (attempt in 0..1) {
+            val req = Request.Builder().url(url(path)).header("Authorization", "Bearer " + token(attempt > 0)).build()
+            val out = http.newCall(req).execute().use { r ->
+                if (r.code == 401) null
+                else if (!r.isSuccessful) throw ApiException(r.code, "HTTP ${r.code}")
+                else r.body?.bytes() ?: ByteArray(0)
+            }
+            if (out != null) return@withContext out
         }
+        throw SignInRequired("Please sign in again")
     }
 
     /** /health needs no sign-in; used by Settings to check the address. */
@@ -72,14 +77,19 @@ class Api(private val baseUrl: () -> String, private val token: suspend () -> St
         }
     }
 
+    /** Sends the request; on a 401 it renews the sign-in once and tries again before giving up. */
     private suspend fun call(builder: Request.Builder): JSONObject = withContext(Dispatchers.IO) {
-        val req = builder.header("Authorization", "Bearer " + token()).header("Accept", "application/json").build()
-        http.newCall(req).execute().use { r ->
-            val text = r.body?.string() ?: ""
-            if (r.code == 401) throw SignInRequired("Please sign in again")
-            if (!r.isSuccessful) throw ApiException(r.code, errorText(r.code, text))
-            if (text.isBlank()) JSONObject() else JSONObject(text)
+        for (attempt in 0..1) {
+            val req = builder.header("Authorization", "Bearer " + token(attempt > 0)).header("Accept", "application/json").build()
+            val result = http.newCall(req).execute().use { r ->
+                val text = r.body?.string() ?: ""
+                if (r.code == 401) null
+                else if (!r.isSuccessful) throw ApiException(r.code, errorText(r.code, text))
+                else if (text.isBlank()) JSONObject() else JSONObject(text)
+            }
+            if (result != null) return@withContext result
         }
+        throw SignInRequired("Please sign in again")
     }
 
     companion object {
