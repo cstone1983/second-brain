@@ -188,6 +188,18 @@ def due(days: int = Query(14, ge=0, le=365), p: Principal = Depends(need("read")
         return ok(store.due(cur, today(), days))
 
 
+@app.get("/schedule")
+def schedule(date_from: str = "", date_to: str = "", q: str = "", undated: bool = False,
+             limit: int = Query(200, ge=1, le=500), p: Principal = Depends(need("schedule"))):
+    """The one route of a schedule-only account: the kids' entries and ones tagged "schedule", for
+    the given days (default: today and the two weeks after)."""
+    from .fields import _date
+    first = _date(date_from, "date_from") or today()
+    last = _date(date_to, "date_to") or first + dt.timedelta(days=14)
+    with db.read() as cur:
+        return ok({"items": store.schedule(cur, first, last, q, undated, limit)})
+
+
 # --- reminders (n8n fetches these and sends the text on Telegram) -------------------------------
 
 @app.get("/tasks")

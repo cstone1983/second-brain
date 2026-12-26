@@ -62,6 +62,7 @@ through a browser sign-in. Instead it validates Authentik's JWTs itself on every
 | Android app | Authorization code + PKCE in a browser tab (AppAuth), public client, refresh token kept in encrypted storage. |
 | n8n | Authentik service account `hb-n8n`, `client_credentials` grant with the account's app-password token. |
 | `homebrain` CLI | Authentik service account `hb-claude` (and `hb-review` for the nightly job), `client_credentials` with a JWT signed by a private key that never leaves the VM (Authentik holds only the public key). |
+| Autopilot (home climate) | Authentik service account `hb-autopilot`, the same way, with a key that never leaves its own VM. Its role may only call `GET /schedule`: the kids' entries, and titles and dates of entries tagged `schedule`. Never money, health or legal entries. |
 
 Web pages (if any are added later) go behind the usual Authentik forward-auth page like his other
 services; the API itself does not.

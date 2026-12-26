@@ -21,7 +21,7 @@ os.environ.update({
     "HOMEBRAIN_DATABASE_URL": DB,
     "HOMEBRAIN_OIDC_ISSUERS": ISSUER + ",https://auth.example.test/application/o/homebrain-machines/",
     "HOMEBRAIN_OIDC_AUDIENCES": "hb-app,hb-machines",
-    "HOMEBRAIN_ACTORS": "chris=chris,hb-claude=claude,hb-review=claude-review,hb-n8n=n8n",
+    "HOMEBRAIN_ACTORS": "chris=chris,hb-claude=claude,hb-review=claude-review,hb-n8n=n8n,hb-autopilot=autopilot",
     "HOMEBRAIN_FILES_DIR": os.environ.get("HOMEBRAIN_TEST_FILES_DIR", "/tmp/hb-test-files"),
 })
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "api"))
@@ -84,6 +84,11 @@ def claude(client):
 @pytest.fixture(scope="session")
 def review(client):
     return As(client, "hb-review")
+
+
+@pytest.fixture(scope="session")
+def autopilot(client):
+    return As(client, "hb-autopilot")
 
 
 @pytest.fixture(scope="session")

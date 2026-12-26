@@ -297,6 +297,41 @@ def due(cur, today, days):
 TASK_TYPES = ("task", "maintenance", "agreement")
 
 
+# What a schedule-only account may see: the kids' entries, and anything marked for it with the
+# "schedule" tag. Never these areas, whatever their tags say.
+SCHEDULE_TYPES = ["event", "agreement", "task", "note"]
+SCHEDULE_NEVER = ["divorce", "legal", "finance", "money", "health", "medical"]
+SCHEDULE_NOT_TAGGED = ["finance", "money", "health", "medical"]
+SCHEDULE_FIELDS = ("id", "title", "body", "type", "status", "area", "date", "date_from", "date_to", "date_status",
+                   "next_due", "recurrence", "updated_at")
+
+
+def schedule(cur, date_from, date_to, text="", undated=False, limit=200):
+    """Entries for a schedule-only account, soonest first: those that touch the given days, plus
+    undated ones (standing agreements) when asked. No people, assets, files, links or history,
+    and for entries outside the kids' area no body either, so a search there looks at titles alone."""
+    span_from = sql.SQL("COALESCE(date, date_from, next_due, date_to)")
+    span_to = sql.SQL("COALESCE(date, date_to, date_from, next_due)")
+    q = sql.SQL("""
+      SELECT * FROM entries
+       WHERE deleted_at IS NULL AND status <> 'cancelled' AND type = ANY(%s)
+         AND NOT (lower(btrim(area)) = ANY(%s)) AND (area = 'kids' OR tags @> ARRAY['schedule'])
+         AND NOT (tags && %s)
+         AND (({a} <= %s AND {b} >= %s) OR (%s AND {a} IS NULL))
+         AND (%s = '' OR title ILIKE %s OR (area = 'kids' AND search_vec @@ websearch_to_tsquery('english', %s)))
+       ORDER BY {a} NULLS LAST, title LIMIT %s""").format(a=span_from, b=span_to)
+    text = (text or "").strip()
+    cur.execute(q, [SCHEDULE_TYPES, SCHEDULE_NEVER, SCHEDULE_NOT_TAGGED, date_to, date_from, bool(undated), text, "%" + text + "%", text,
+                    max(1, min(int(limit or 200), LIST_LIMIT_MAX))])
+    out = []
+    for r in cur.fetchall():
+        item = {k: r.get(k) for k in SCHEDULE_FIELDS}
+        if item["area"] != "kids":
+            item["body"] = ""
+        out.append(item)
+    return out
+
+
 def tasks(cur, done_days=14, limit=500):
     """The Tasks tab: open to-dos by due date (no date last), and what was done lately. Each row
     has due_on, and place_rules naming the saved places its arrive/leave reminders use. A done

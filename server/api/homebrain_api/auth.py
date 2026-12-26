@@ -23,6 +23,9 @@ PERMISSIONS = {
     "claude":        {"read", "write", "capture", "attach", "done", "delete", "revert", "notify"},
     "claude-review": {"read", "write", "capture", "attach", "done", "notify"},
     "n8n":           {"read", "capture", "attach", "done", "notify"},
+    # The home-climate app. It has no "read", so every other route refuses it; GET /schedule is
+    # all it gets, and store.schedule decides what that may show.
+    "autopilot":     {"schedule"},
 }
 
 

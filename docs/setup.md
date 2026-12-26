@@ -32,6 +32,7 @@ In Authentik (the auth server), create:
    source (no login URLs, just the JWKS) whose user mapping names that one account, and both
    sources are listed under the machines provider's federated sources. The private keys never
    leave the VM, so no secret is copied anywhere.
+   Autopilot's account `hb-autopilot` is set up the same way, with its key made on Autopilot's own VM.
 4. **n8n's account `hb-n8n`** is a service account with an app-password token, made in Authentik.
    Copy the token from Authentik's admin pages straight into n8n's credential.
 5. In `server/.env`: `HOMEBRAIN_OIDC_ISSUERS` lists both providers' issuer URLs and
