@@ -33,7 +33,8 @@ No new port forwards on the Dream Machine. Anything reachable is LAN/Tailscale o
 - inbox: unsorted captures (raw text, attachments, source, received_at).
 Field rules:
 - type: event, task, maintenance, agreement, note, reference.
-- area: house, kids, finance, solar, homelab, other (extensible).
+- area: house, kids, finance, solar, homelab, app_ideas, other (extensible).
+- app ideas: area `app_ideas` plus one tag `app:<name>` per app (e.g. `app:recipe-box`); shown in their own section, grouped per app.
 - date_status: exact, approximate, unknown (unknown/approximate feed the date watcher).
 - source: chat, app, telegram, n8n.
 - deleted_at = soft delete; nothing is removed outright.

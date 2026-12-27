@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.cstone1983.homebrain.AppIdeas
 import io.github.cstone1983.homebrain.AppViewModel
 import io.github.cstone1983.homebrain.Dates
 import io.github.cstone1983.homebrain.Screen
@@ -44,7 +45,8 @@ private fun dueOf(e: JSONObject): LocalDate? = Dates.parse(e.s("due_on").ifEmpty
 private fun placeNames(e: JSONObject): List<String> =
     e.optJSONArray("place_rules").objects().map { (if (it.s("when") == "leave") "Leaving " else "At ") + it.s("name") }
 
-/** Tasks: what's open by due date, a tick to mark each done (with Undo), quick add, and what was done lately. */
+/** Tasks: what's open by due date, a tick to mark each done (with Undo), quick add, and what was done lately.
+ *  Undated app ideas are left out: they have their own section in Browse. */
 @Composable
 fun TasksScreen(vm: AppViewModel) {
     var filter by rememberSaveable { mutableStateOf(FILTER_ALL) }
@@ -58,7 +60,7 @@ fun TasksScreen(vm: AppViewModel) {
 
     LoadedList(vm, vm.tasks, onRefresh = { vm.refreshTasks() }) { data ->
         val today = LocalDate.now()
-        val open = data.list("open").filter { it.s("id") !in ticked }
+        val open = data.list("open").filter { it.s("id") !in ticked && !AppIdeas.isUndated(it) }
         val shown = when (filter) {
             FILTER_TODAY -> open.filter { d -> dueOf(d)?.let { !it.isAfter(today) } == true }
             FILTER_PLACES -> open.filter { placeNames(it).isNotEmpty() }
@@ -114,7 +116,7 @@ fun TasksScreen(vm: AppViewModel) {
             items(rows.size, key = { "t" + rows[it].s("id") }) { i -> TaskRow(rows[i], onOpen = { open1(rows[i]) }, onTick = { tick(rows[i]) }) }
         }
 
-        val done = data.list("done")
+        val done = data.list("done").filter { !AppIdeas.isUndated(it) }
         if (done.isNotEmpty() && filter == FILTER_ALL) {
             item(key = "hdone") { SectionHeader("Done lately", done.size, c.ok.ink) }
             val list = if (showAllDone) done else done.take(5)

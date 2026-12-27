@@ -157,6 +157,29 @@ class EndToEndTest {
     }
 
     @Test
+    fun appIdeasComeBackUnderTheirApp(): Unit = runBlocking {
+        val api = api()
+        val slug = AppIdeas.slug("E2E Recipe Box")
+        val tied = api.post("/entries", AppIdeas.newEntry("E2E scan a cookbook page\nRead the text and split out the steps", slug))
+        val loose = api.post("/entries", AppIdeas.newEntry("E2E an app for borrowed tools", ""))
+        assertEquals("E2E scan a cookbook page", tied.s("title"))
+
+        val ideas = api.get("/entries", mapOf("area" to AppIdeas.AREA, "order" to "created", "limit" to "500")).list("items")
+        val groups = AppIdeas.group(ideas) { it.optJSONArray("tags").strings() }
+        assertEquals(listOf(tied.s("id")), groups.first { it.slug == slug }.ideas.map { it.s("id") })
+        assertEquals("", groups.last().slug)
+        assertTrue(groups.last().ideas.any { it.s("id") == loose.s("id") })
+        assertTrue(api.get("/spaces").list("areas").any { it.s("area") == AppIdeas.AREA && it.optInt("open") >= 2 })
+
+        // ticking an idea off works though it's a note, and it stays out of the task list
+        assertTrue(io.github.cstone1983.homebrain.ui.canBeDone(tied))
+        api.post("/entries/${tied.s("id")}/done")
+        assertEquals("done", api.get("/entries/${tied.s("id")}").obj("item").s("status"))
+        api.post("/entries/${tied.s("id")}/delete")
+        api.post("/entries/${loose.s("id")}/delete")
+    }
+
+    @Test
     fun badTokenAsksForSignIn() = runBlocking {
         try {
             Api({ server }) { "not-a-token" }.get("/home")

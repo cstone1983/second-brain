@@ -154,6 +154,19 @@ each with `due_on` and the places its reminders use, plus what was done in the l
 item removes the newest occurrence and puts `next_due` back from history. The app's Tasks tab
 uses both, with an Undo button after every tick.
 
+### App ideas
+Ideas for apps have their own section, apart from the other areas: a card on top of Browse opens
+them grouped under each app's name with a count.
+- An idea is an entry with `area = app_ideas` and one tag `app:<name>` for the app it's for, lower
+  case with dashes (`app:recipe-box`, `app:hvac-app`). Whoever saves an idea, a chat included, sets
+  both. Reuse the app's existing tag; a new tag makes a new group by itself.
+- An idea with no `app:` tag is listed last, under "Not tied to an app yet".
+- The app reads the names from the tags: dashes become spaces and known short forms are
+  upper-cased ("HVAC app", "SSH Sync"). No server change was needed.
+- Its `type` is `note` or `task`; the section treats both the same, with a tick for done. Ideas with
+  no date and no reminder are left out of the Tasks tab. One with a date or reminder shows in both.
+- Ideas added in the app are `type = note` and `unreviewed`, like anything else added there.
+
 ### Look
 The app has two colour schemes, Sunrise (warm and light) and Lagoon (dark and bright). Settings
 picks one, or follows the phone (Sunrise by day, Lagoon in dark mode). Settings also asks Android

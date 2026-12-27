@@ -32,6 +32,8 @@ sealed class Screen {
     data class Filtered(val title: String, val query: Map<String, String>) : Screen()
     data class Photo(val attachmentId: String, val title: String) : Screen()
     data object Settings : Screen()
+    /** Every app idea, grouped under its app. */
+    data object AppIdeas : Screen()
     data object Setup : Screen()
     data object Places : Screen()
     /** Adding ([id] empty) or changing a saved place. */
@@ -81,6 +83,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var tasks by mutableStateOf(Loaded())
         private set
     var places by mutableStateOf(Loaded())
+        private set
+    var ideas by mutableStateOf(Loaded())
         private set
     /** The place reminders set on this phone (from the last alert refresh), for the home screen. */
     var placeAlerts by mutableStateOf<List<PlaceAlert>>(emptyList())
@@ -262,6 +266,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         spaces = Loaded()
         tasks = Loaded()
         places = Loaded()
+        ideas = Loaded()
         placeAlerts = emptyList()
         watchingPlaces = 0
         searchResult = Loaded()
@@ -342,10 +347,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         load("places", places, { places = it }) { api.get("/places", mapOf("limit" to "500")) }
     }
 
+    fun refreshIdeas() = viewModelScope.launch {
+        load("ideas", ideas, { ideas = it }) {
+            api.get("/entries", mapOf("area" to AppIdeas.AREA, "order" to "created", "limit" to "500"))
+        }
+    }
+
     /** Whatever lists are on show, after a change. */
     private fun refreshAfterChange() {
         refreshHome()
         if (tab == Tab.TASKS || tasks.data != null) refreshTasks()
+        if (ideas.data != null) refreshIdeas()
+        if (tab == Tab.BROWSE) refreshSpaces()
     }
 
     fun search(q: String) {
@@ -412,6 +425,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (due.isNotEmpty()) body.put("next_due", due)
             if (repeat.isNotEmpty()) body.put("recurrence", repeat)
             api.post("/entries", body)
+        }
+    }
+
+    /** Adds an app idea. [onResult] gets "" when it's saved, or what went wrong (the text stays in the dialog). */
+    fun addIdea(text: String, slug: String, onResult: (String) -> Unit) = viewModelScope.launch {
+        try {
+            api.post("/entries", AppIdeas.newEntry(text, slug))
+            onResult("")
+            say("Added to " + if (slug.isEmpty()) "App ideas" else AppIdeas.name(slug))
+            if (ideas.data == null) refreshIdeas()
+            refreshAfterChange()
+        } catch (e: SignInRequired) {
+            signedIn = false
+            onResult("Please sign in again")
+        } catch (e: ApiException) {
+            onResult(e.message ?: "Couldn't save it")
+        } catch (e: Exception) {
+            onResult("Can't reach Home Brain, so it isn't saved yet. Try again when you're back online.")
         }
     }
 

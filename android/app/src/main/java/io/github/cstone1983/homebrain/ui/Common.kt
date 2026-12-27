@@ -26,6 +26,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import io.github.cstone1983.homebrain.AppIdeas
 import io.github.cstone1983.homebrain.AppViewModel
 import io.github.cstone1983.homebrain.Dates
 import io.github.cstone1983.homebrain.Loaded
@@ -41,7 +42,7 @@ fun nice(word: String): String = word.replace('_', ' ').replaceFirstChar { it.up
 
 /** Whether "mark done" makes sense for this entry. */
 fun canBeDone(e: JSONObject): Boolean =
-    e.s("status") == "open" && (e.s("type") in setOf("task", "maintenance", "agreement") || e.s("next_due").isNotEmpty() || e.s("recurrence").isNotEmpty())
+    e.s("status") == "open" && (e.s("type") in setOf("task", "maintenance", "agreement") || AppIdeas.isIdea(e) || e.s("next_due").isNotEmpty() || e.s("recurrence").isNotEmpty())
 
 /** The one line under an entry's title: when it's due or happens, and where it belongs. */
 fun entryLine(e: JSONObject): String {
@@ -54,7 +55,7 @@ fun entryLine(e: JSONObject): String {
         e.s("date_from").isNotEmpty() -> parts.add(Dates.show(e.s("date_from")) + if (e.s("date_to").isNotEmpty()) " to " + Dates.show(e.s("date_to")) else "")
     }
     if (e.s("date_status") == "approximate" || e.s("date_status") == "unknown") parts.add("date ${e.s("date_status")}")
-    if (e.s("area").isNotEmpty()) parts.add(e.s("area"))
+    if (e.s("area").isNotEmpty()) parts.add(nice(e.s("area")).lowercase())
     if (e.s("type").isNotEmpty() && e.s("type") != "note") parts.add(e.s("type"))
     return parts.joinToString(" · ")
 }
@@ -91,7 +92,7 @@ fun Pill(text: String, tint: Tint, modifier: Modifier = Modifier) {
 
 /** One entry as a card: a coloured stripe for its type, title, when, and a tick when it can be done. */
 @Composable
-fun EntryRow(e: JSONObject, onOpen: () -> Unit, onDone: (() -> Unit)? = null, extra: String = "") {
+fun EntryRow(e: JSONObject, onOpen: () -> Unit, onDone: (() -> Unit)? = null, extra: String = "", line: String = entryLine(e)) {
     val tint = hb.forType(e.s("type"))
     Surface(
         onClick = onOpen,
@@ -104,8 +105,8 @@ fun EntryRow(e: JSONObject, onOpen: () -> Unit, onDone: (() -> Unit)? = null, ex
             Box(Modifier.width(5.dp).fillMaxHeight().background(tint.ink))
             Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)) {
                 Text(titleOf(e), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val line = listOf(entryLine(e), extra).filter { it.isNotEmpty() }.joinToString("\n")
-                if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                val under = listOf(line, extra).filter { it.isNotEmpty() }.joinToString("\n")
+                if (under.isNotEmpty()) Text(under, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
             if (onDone != null && canBeDone(e)) Box(Modifier.padding(end = 14.dp)) { TickButton(onDone, tint = tint) }

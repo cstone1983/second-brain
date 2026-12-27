@@ -49,6 +49,7 @@ private fun Root(vm: AppViewModel) {
     }
     SetupOfferDialog(vm)
     var capturing by rememberSaveable { mutableStateOf(false) }
+    var addingIdea by rememberSaveable { mutableStateOf(false) }
 
     val top = vm.stack.lastOrNull()
     val ready = vm.configured && vm.signedIn
@@ -64,6 +65,7 @@ private fun Root(vm: AppViewModel) {
         Screen.Places -> "Places"
         is Screen.PlaceEdit -> if (top.id.isEmpty()) "Add a place" else "Change place"
         Screen.Plans -> "Maintenance plans"
+        Screen.AppIdeas -> "App ideas"
         is Screen.AssetEdit -> if (top.id.isEmpty()) "Add an appliance" else "Change appliance"
         null -> when {
             !vm.configured -> "Set up Home Brain"
@@ -115,7 +117,9 @@ private fun Root(vm: AppViewModel) {
             }
         },
         floatingActionButton = {
-            if (ready && (top == null || top is Screen.Filtered)) {
+            if (ready && top is Screen.AppIdeas) {
+                FloatingActionButton(onClick = { addingIdea = true }, containerColor = hb.accent, contentColor = MaterialTheme.colorScheme.onPrimary) { Icon(Icons.Filled.Add, contentDescription = "Add an app idea") }
+            } else if (ready && (top == null || top is Screen.Filtered)) {
                 FloatingActionButton(onClick = { capturing = true }, containerColor = hb.accent, contentColor = MaterialTheme.colorScheme.onPrimary) { Icon(Icons.Filled.Add, contentDescription = "Capture") }
             }
         },
@@ -132,6 +136,7 @@ private fun Root(vm: AppViewModel) {
                 top is Screen.Filtered -> FilteredScreen(vm, top)
                 top is Screen.Photo -> PhotoScreen(vm, top)
                 top is Screen.Plans -> PlansScreen(vm)
+                top is Screen.AppIdeas -> AppIdeasScreen(vm)
                 top is Screen.AssetEdit -> AssetEditScreen(vm, top)
                 vm.tab == Tab.TASKS -> TasksScreen(vm)
                 vm.tab == Tab.BROWSE -> SpacesList(vm)
@@ -141,6 +146,10 @@ private fun Root(vm: AppViewModel) {
                 else -> TodayScreen(vm)
             }
         }
+    }
+
+    if (ready && addingIdea && top is Screen.AppIdeas) {
+        AddIdeaDialog(appsIn(vm.ideas), onClose = { addingIdea = false }) { text, slug, onResult -> vm.addIdea(text, slug, onResult) }
     }
 
     val shared = vm.shared

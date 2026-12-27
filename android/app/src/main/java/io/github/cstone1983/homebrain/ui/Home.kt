@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import io.github.cstone1983.homebrain.AppIdeas
 import io.github.cstone1983.homebrain.AppViewModel
 import io.github.cstone1983.homebrain.Dates
 import io.github.cstone1983.homebrain.Screen
@@ -83,7 +84,7 @@ fun TodayScreen(vm: AppViewModel) {
 private fun TodayHero(vm: AppViewModel, overdue: Int, dueToday: Int, needs: Int) {
     val c = hb
     val today = LocalDate.now().toString()
-    val doneToday = vm.tasks.data?.list("done")?.count { it.s("done_at").take(10) == today } ?: 0
+    val doneToday = vm.tasks.data?.list("done")?.count { it.s("done_at").take(10) == today && !AppIdeas.isUndated(it) } ?: 0
     val left = overdue + dueToday
     val total = left + doneToday
     val hour = java.time.LocalTime.now().hour
@@ -193,12 +194,13 @@ fun FilteredScreen(vm: AppViewModel, screen: Screen.Filtered) {
 }
 
 @Composable
-fun SpacesList(vm: AppViewModel) {
-    LoadedList(vm, vm.spaces, onRefresh = { vm.refreshSpaces() }) { data ->
-        val areas = data.list("areas")
+fun SpacesList(vm: AppViewModel, loaded: io.github.cstone1983.homebrain.Loaded = vm.spaces) {
+    LoadedList(vm, loaded, onRefresh = { vm.refreshSpaces() }) { data ->
+        val (ideaAreas, areas) = data.list("areas").partition { it.s("area") == AppIdeas.AREA }
         val properties = data.list("properties")
         val people = data.list("people")
         val assets = data.list("assets")
+        item { AppIdeasCard(ideaAreas.sumOf { it.optInt("open") }) { vm.open(Screen.AppIdeas) } }
         item { SectionHeader("Areas") }
         if (areas.isEmpty()) item { Note("No entries yet.") }
         items(areas, key = { "a" + it.s("area") }) { a ->
